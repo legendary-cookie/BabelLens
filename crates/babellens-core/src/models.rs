@@ -185,7 +185,7 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
             mobile_friendly: true,
             files: vec![ModelFileSpec {
                 filename: "HY-MT1.5-1.8B-Q4_K_M.gguf".into(),
-                url: "https://huggingface.co/bartowski/tencent_HY-MT1.5-1.8B-GGUF/resolve/main/tencent_HY-MT1.5-1.8B-Q4_K_M.gguf".into(),
+                url: "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q4_K_M.gguf".into(),
                 sha256: None,
             }],
         },
@@ -194,11 +194,11 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
             name: "Qwen3 0.6B (GGUF Q4_K_M)".into(),
             kind: ModelKind::TranslateGguf,
             description: "Ultra-fast local translation LLM for low-RAM devices and Android.".into(),
-            approx_size_mb: 480,
+            approx_size_mb: 380,
             mobile_friendly: true,
             files: vec![ModelFileSpec {
                 filename: "Qwen3-0.6B-Q4_K_M.gguf".into(),
-                url: "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf".into(),
+                url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf".into(),
                 sha256: None,
             }],
         },
@@ -211,7 +211,7 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
             mobile_friendly: true,
             files: vec![ModelFileSpec {
                 filename: "Qwen3-1.7B-Q4_K_M.gguf".into(),
-                url: "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf".into(),
+                url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf".into(),
                 sha256: None,
             }],
         },
@@ -224,7 +224,7 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
             mobile_friendly: false,
             files: vec![ModelFileSpec {
                 filename: "Qwen3-4B-Q4_K_M.gguf".into(),
-                url: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf".into(),
+                url: "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf".into(),
                 sha256: None,
             }],
         },

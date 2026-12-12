@@ -24,6 +24,7 @@ import type {
   AppConfig,
   DownloadProgress,
   FeedItem,
+  HardwareRecommendation,
   LocalServerStatus,
   ModelStatus,
   MonitorInfo,
@@ -149,9 +150,11 @@ export default function App() {
   const [ocrLangs, setOcrLangs] = useState<string[]>([]);
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [models, setModels] = useState<ModelStatus[]>([]);
+  const [hwRec, setHwRec] = useState<HardwareRecommendation | null>(null);
   const [dlProgress, setDlProgress] = useState<Record<string, DownloadProgress>>({});
+  const [installingStack, setInstallingStack] = useState(false);
   const [localServer, setLocalServer] = useState<LocalServerStatus | null>(null);
-  const [llamaBinPath, setLlamaBinPath] = useState("llama-server.exe");
+  const [llamaBinPath, setLlamaBinPath] = useState("");
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [notice, setNotice] = useState<{ kind: "info" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -192,12 +195,14 @@ export default function App() {
   const refreshModels = useCallback(async () => {
     if (!IS_TAURI) return;
     try {
-      const [m, srv] = await Promise.all([
+      const [m, srv, rec] = await Promise.all([
         invoke<ModelStatus[]>("list_models"),
         invoke<LocalServerStatus>("local_server_status"),
+        invoke<HardwareRecommendation>("recommend_models_cmd"),
       ]);
       setModels(m);
       setLocalServer(srv);
+      setHwRec(rec);
     } catch (e) {
       notify("err", String(e));
     }
@@ -463,6 +468,66 @@ export default function App() {
       notify("info", `Installed ${modelId}`);
     } catch (e) {
       notify("err", String(e));
+    }
+  };
+
+  const handleInstallOfflineStack = async (modelIds: string[], label: string) => {
+    if (!IS_TAURI || !cfg || installingStack) return;
+    setInstallingStack(true);
+    try {
+      const installedSet = new Set(models.filter((m) => m.installed).map((m) => m.entry.id));
+      const missing = modelIds.filter((id) => !installedSet.has(id));
+      for (const id of missing) {
+        notify("info", `Downloading ${id} (${label})…`);
+        await invoke("download_model_cmd", { modelId: id });
+        setDlProgress((prev) => {
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        });
+      }
+
+      const sttId = modelIds.find((id) => id.startsWith("qwen3-asr")) ?? "qwen3-asr-0.6b";
+      const translateId =
+        modelIds.find((id) => id.endsWith("q4_k_m")) ?? "qwen3-0.6b-q4_k_m";
+      const nextCfg: AppConfig = {
+        ...cfg,
+        stt: {
+          ...cfg.stt,
+          backend: "local_qwen3_asr",
+          local_model_id: sttId,
+        },
+        vision: {
+          ...cfg.vision,
+          backend: "local_paddle_ocr",
+        },
+        translate: {
+          ...cfg.translate,
+          enabled: true,
+          backend: "local_llama_server",
+          local_model_id: translateId,
+        },
+      };
+      await updateConfig(nextCfg);
+
+      if (localServer?.bundled_bin || llamaBinPath.trim()) {
+        try {
+          const srv = await invoke<LocalServerStatus>("start_local_server", {
+            llamaServerBin: llamaBinPath,
+            modelId: translateId,
+          });
+          setLocalServer(srv);
+        } catch {
+          // Non-fatal if user uses Ollama/LM Studio or hasn't installed llama-server yet
+        }
+      }
+
+      await refreshModels();
+      notify("info", `${label} ready — full offline STT, OCR & Translation active`);
+    } catch (e) {
+      notify("err", String(e));
+    } finally {
+      setInstallingStack(false);
     }
   };
 
@@ -1914,11 +1979,100 @@ export default function App() {
 
                 {prefSection === "models" && (
                   <>
-                    <div className="pb-6 flex items-center justify-between gap-4">
+                    {hwRec && (
+                      <div className="pb-6 space-y-3">
+                        <div className="flex items-start justify-between gap-4">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-[#F4F3F0]">
+                                Recommended for This Machine
+                              </span>
+                              <span className="text-[11px] font-medium text-[#D95D39]">
+                                {hwRec.tier_label}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#8B8B90] mt-1 leading-relaxed">
+                              {hwRec.reason}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono-num text-[#6E6E75]">
+                          <span>
+                            {(hwRec.specs.total_ram_mb / 1024).toFixed(1)} GB RAM
+                          </span>
+                          <span>{hwRec.specs.cpu_cores} cores</span>
+                          <span>
+                            ~{(hwRec.estimated_ram_mb / 1024).toFixed(1)} GB BabelLens
+                          </span>
+                          <span className="text-[#9E9EA6]">
+                            ~{(hwRec.remaining_headroom_mb / 1024).toFixed(1)} GB headroom kept for
+                            other apps
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {hwRec.recommended_model_ids.map((id) => {
+                            const done = models.some((m) => m.entry.id === id && m.installed);
+                            return (
+                              <span
+                                key={id}
+                                className={`px-2 py-0.5 rounded text-[11px] font-mono-num ${
+                                  done
+                                    ? "bg-[#18181C] text-[#E4E3DF]"
+                                    : "bg-[#121215] text-[#6E6E75]"
+                                }`}
+                              >
+                                {done ? "✓ " : ""}
+                                {id}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            onClick={() =>
+                              handleInstallOfflineStack(
+                                hwRec.recommended_model_ids,
+                                hwRec.tier_label
+                              )
+                            }
+                            disabled={installingStack}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer transition"
+                          >
+                            <DownloadSimple size={14} />
+                            {installingStack
+                              ? "Preparing Offline Stack…"
+                              : hwRec.missing_model_ids.length > 0
+                                ? `Download & Activate Recommended (${hwRec.missing_model_ids.length} left)`
+                                : "Activate Recommended Offline Stack"}
+                          </button>
+
+                          {hwRec.tier !== "light" && (
+                            <button
+                              onClick={() =>
+                                handleInstallOfflineStack(
+                                  hwRec.lightest_model_ids,
+                                  "Lightest Offline"
+                                )
+                              }
+                              disabled={installingStack}
+                              className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#B4B4BA] text-xs font-medium cursor-pointer transition"
+                            >
+                              Use Lightest Offline (~1.9 GB RAM)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="py-6 flex items-center justify-between gap-4">
                       <div>
                         <div className="text-sm font-medium text-[#F4F3F0]">Local llama-server</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           {localServer?.running ? "Running" : "Stopped"}
+                          {localServer?.bundled_bin ? " · Bundled binary ready" : ""}
                           {localServer?.detected_external
                             ? ` · Detected ${localServer.detected_external}`
                             : ""}
@@ -1928,7 +2082,8 @@ export default function App() {
                         <input
                           value={llamaBinPath}
                           onChange={(e) => setLlamaBinPath(e.target.value)}
-                          className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num focus:outline-none"
+                          placeholder={localServer?.bundled_bin ? "Auto (bundled)" : "llama-server"}
+                          className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num placeholder:text-[#5C5C62] focus:outline-none"
                         />
                         {localServer?.running ? (
                           <button
@@ -1950,6 +2105,7 @@ export default function App() {
 
                     {models.map((m) => {
                       const prog = dlProgress[m.entry.id];
+                      const isRec = hwRec?.recommended_model_ids.includes(m.entry.id) ?? false;
                       const pct =
                         prog && prog.total_bytes
                           ? Math.round((prog.downloaded_bytes / prog.total_bytes) * 100)
@@ -1961,6 +2117,11 @@ export default function App() {
                               <span className="text-sm font-medium text-[#F4F3F0]">
                                 {m.entry.name}
                               </span>
+                              {isRec && (
+                                <span className="text-[10px] font-medium text-[#D95D39]">
+                                  Recommended
+                                </span>
+                              )}
                               <span className="text-[11px] font-mono-num text-[#6E6E75]">
                                 {m.entry.approx_size_mb} MB
                               </span>

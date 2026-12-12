@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use babellens_core::audio::EnergySegmenter;
-#[cfg(windows)]
-use babellens_core::config::VisionBackendKind;
-use babellens_core::config::AppConfig;
-use babellens_core::local_server::{LocalLlamaServer, LocalServerStatus};
+use babellens_core::config::{AppConfig, TranslateBackendKind, VisionBackendKind};
+use babellens_core::hardware::{HardwareRecommendation, recommend_models};
+use babellens_core::local_server::{
+    LocalLlamaServer, LocalServerStatus, find_bundled_llama_server,
+};
 use babellens_core::models::{
     DownloadProgress, ModelStatus, delete_model, download_model, find_model, list_model_statuses,
 };
@@ -33,7 +34,7 @@ use tracing::{error, info, warn};
 struct RuntimeState {
     pipeline: Arc<Pipeline>,
     config_path: PathBuf,
-    local_server: Mutex<LocalLlamaServer>,
+    local_server: Arc<Mutex<LocalLlamaServer>>,
     #[cfg(windows)]
     audio_handles: Mutex<Vec<babellens_capture_win::audio_loopback::AudioCaptureHandle>>,
     audio_tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -677,8 +678,19 @@ async fn delete_model_cmd(
 }
 
 #[tauri::command]
+async fn recommend_models_cmd(
+    state: State<'_, RuntimeState>,
+) -> Result<HardwareRecommendation, String> {
+    let cfg = state.pipeline.config().await;
+    let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
+    Ok(recommend_models(&root))
+}
+
+#[tauri::command]
 async fn local_server_status(state: State<'_, RuntimeState>) -> Result<LocalServerStatus, String> {
-    Ok(state.local_server.lock().await.status().await)
+    let cfg = state.pipeline.config().await;
+    let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
+    Ok(state.local_server.lock().await.status(&root).await)
 }
 
 #[tauri::command]
@@ -687,7 +699,17 @@ async fn start_local_server(
     llama_server_bin: String,
     model_id: String,
 ) -> Result<LocalServerStatus, String> {
-    let bin_path = PathBuf::from(&llama_server_bin);
+    let cfg = state.pipeline.config().await;
+    let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
+
+    let bin_path = if llama_server_bin.trim().is_empty() {
+        find_bundled_llama_server(&root).ok_or_else(|| {
+            "No bundled llama-server binary found. Download the Full Offline Bundle or provide a path to llama-server.exe.".to_string()
+        })?
+    } else {
+        PathBuf::from(llama_server_bin.trim())
+    };
+
     let stem = bin_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -696,8 +718,6 @@ async fn start_local_server(
         return Err("Refusing to spawn binary: filename must be 'llama-server' or 'llama-server.exe'".into());
     }
 
-    let cfg = state.pipeline.config().await;
-    let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
     let entry = find_model(&model_id).ok_or_else(|| format!("unknown model '{model_id}'"))?;
     let first_file = entry
         .files
@@ -709,14 +729,16 @@ async fn start_local_server(
     srv.start(&bin_path, &gguf_path)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(srv.status().await)
+    Ok(srv.status(&root).await)
 }
 
 #[tauri::command]
 async fn stop_local_server(state: State<'_, RuntimeState>) -> Result<LocalServerStatus, String> {
+    let cfg = state.pipeline.config().await;
+    let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
     let mut srv = state.local_server.lock().await;
     srv.stop().await;
-    Ok(srv.status().await)
+    Ok(srv.status(&root).await)
 }
 
 #[tauri::command]
@@ -851,13 +873,31 @@ pub fn run() {
 
     let config_path = AppConfig::default_config_path()
         .unwrap_or_else(|_| PathBuf::from("babellens-config.json"));
-    let initial_cfg = AppConfig::load_from_path(&config_path).unwrap_or_default();
+    let is_first_launch = !config_path.exists();
+    let mut initial_cfg = AppConfig::load_from_path(&config_path).unwrap_or_default();
+    if is_first_launch && let Ok(root) = initial_cfg.resolved_models_dir() {
+        // On a fresh portable offline bundle launch, default Vision to local PaddleOCR v5 if bundled.
+        if root.join("paddle-ocr-v5-mobile").join("det.onnx").is_file() {
+            initial_cfg.vision.backend = VisionBackendKind::LocalPaddleOcr;
+        }
+        // Pick the lightest installed GGUF translator if present.
+        for candidate in ["qwen3-0.6b-q4_k_m", "hy-mt1.5-1.8b-q4_k_m", "qwen3-1.7b-q4_k_m"] {
+            if let Some(entry) = find_model(candidate)
+                && let Some(first) = entry.files.first()
+                && root.join(&entry.id).join(&first.filename).is_file()
+            {
+                initial_cfg.translate.local_model_id = candidate.to_string();
+                break;
+            }
+        }
+    }
     let pipeline = Arc::new(Pipeline::new(initial_cfg.clone()));
+    let local_server = Arc::new(Mutex::new(LocalLlamaServer::new(18421)));
 
     let state = RuntimeState {
         pipeline: pipeline.clone(),
         config_path,
-        local_server: Mutex::new(LocalLlamaServer::new(18421)),
+        local_server: local_server.clone(),
         #[cfg(windows)]
         audio_handles: Mutex::new(Vec::new()),
         audio_tasks: Mutex::new(Vec::new()),
@@ -898,6 +938,48 @@ pub fn run() {
                 }
             });
 
+            // Auto-start bundled local llama-server in the background for zero-setup offline translation.
+            let startup_cfg = initial_cfg.clone();
+            let startup_srv = local_server.clone();
+            tauri::async_runtime::spawn(async move {
+                if !startup_cfg.translate.enabled
+                    || startup_cfg.translate.backend != TranslateBackendKind::LocalLlamaServer
+                {
+                    return;
+                }
+                let Ok(root) = startup_cfg.resolved_models_dir() else {
+                    return;
+                };
+                let Some(bin_path) = find_bundled_llama_server(&root) else {
+                    return;
+                };
+                let preferred = [
+                    startup_cfg.translate.local_model_id.as_str(),
+                    "qwen3-0.6b-q4_k_m",
+                    "hy-mt1.5-1.8b-q4_k_m",
+                    "qwen3-1.7b-q4_k_m",
+                ];
+                let gguf_path = preferred.into_iter().find_map(|id| {
+                    let entry = find_model(id)?;
+                    let first = entry.files.first()?;
+                    let p = root.join(&entry.id).join(&first.filename);
+                    p.is_file().then_some(p)
+                });
+                if let Some(gguf) = gguf_path {
+                    let mut srv = startup_srv.lock().await;
+                    if !srv.is_running() {
+                        match srv.start(&bin_path, &gguf).await {
+                            Ok(()) => info!(
+                                "Auto-started bundled local translation server ({}) with {}",
+                                bin_path.display(),
+                                gguf.display()
+                            ),
+                            Err(e) => warn!("Auto-start local translation server skipped: {e}"),
+                        }
+                    }
+                }
+            });
+
             info!("BabelLens initialized");
             Ok(())
         })
@@ -921,6 +1003,7 @@ pub fn run() {
             start_live_vision,
             stop_live_vision,
             list_models,
+            recommend_models_cmd,
             download_model_cmd,
             delete_model_cmd,
             local_server_status,

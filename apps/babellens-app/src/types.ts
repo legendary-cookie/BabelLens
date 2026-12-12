@@ -255,4 +255,28 @@ export interface LocalServerStatus {
   base_url: string;
   model_path: string | null;
   detected_external: string | null;
+  bundled_bin: string | null;
+}
+
+export interface HardwareSpecs {
+  total_ram_mb: number;
+  available_ram_mb: number;
+  reserved_headroom_mb: number;
+  ai_budget_mb: number;
+  cpu_cores: number;
+  free_disk_mb: number;
+  platform: string;
+}
+
+export interface HardwareRecommendation {
+  specs: HardwareSpecs;
+  tier: "light" | "balanced" | "high";
+  tier_label: string;
+  reason: string;
+  recommended_model_ids: string[];
+  missing_model_ids: string[];
+  lightest_model_ids: string[];
+  estimated_ram_mb: number;
+  estimated_disk_mb: number;
+  remaining_headroom_mb: number;
 }

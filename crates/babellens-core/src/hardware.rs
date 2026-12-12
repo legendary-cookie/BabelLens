@@ -1,0 +1,333 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::models::{default_model_catalog, list_model_statuses};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareSpecs {
+    pub total_ram_mb: u64,
+    pub available_ram_mb: u64,
+    pub reserved_headroom_mb: u64,
+    pub ai_budget_mb: u64,
+    pub cpu_cores: usize,
+    pub free_disk_mb: u64,
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendationTier {
+    Light,
+    Balanced,
+    High,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareRecommendation {
+    pub specs: HardwareSpecs,
+    pub tier: RecommendationTier,
+    pub tier_label: String,
+    pub reason: String,
+    pub recommended_model_ids: Vec<String>,
+    pub missing_model_ids: Vec<String>,
+    pub lightest_model_ids: Vec<String>,
+    pub estimated_ram_mb: u64,
+    pub estimated_disk_mb: u64,
+    pub remaining_headroom_mb: u64,
+}
+
+/// Detect host RAM, CPU cores, and free disk space on the target models directory.
+pub fn detect_hardware_specs(models_dir: &Path) -> HardwareSpecs {
+    let (total_ram_mb, available_ram_mb) = detect_memory_mb();
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let free_disk_mb = detect_free_disk_mb(models_dir);
+    let is_mobile = cfg!(any(target_os = "android", target_os = "ios"));
+
+    // Reserve generous headroom so the OS, browser, games, meetings, and other apps stay responsive.
+    // Desktop: reserve at least 60% of total RAM (minimum 4 GB).
+    // Mobile: reserve at least 65% of total RAM (minimum 2 GB).
+    let reserved_headroom_mb = if is_mobile {
+        ((total_ram_mb * 65) / 100).max(2048).min(total_ram_mb)
+    } else {
+        ((total_ram_mb * 60) / 100).max(4096).min(total_ram_mb)
+    };
+
+    let by_total = total_ram_mb.saturating_sub(reserved_headroom_mb);
+    // Also respect currently available RAM so we don't push an already-busy machine into swap.
+    let live_floor = if is_mobile { 1024 } else { 2048 };
+    let by_available = available_ram_mb.saturating_sub(live_floor);
+    let ai_budget_mb = if available_ram_mb > 0 {
+        by_total.min(by_available).max(1200)
+    } else {
+        by_total.max(1200)
+    };
+
+    let platform = if cfg!(target_os = "windows") {
+        "windows".to_string()
+    } else if cfg!(target_os = "android") {
+        "android".to_string()
+    } else if cfg!(target_os = "macos") {
+        "macos".to_string()
+    } else {
+        "linux".to_string()
+    };
+
+    HardwareSpecs {
+        total_ram_mb,
+        available_ram_mb,
+        reserved_headroom_mb,
+        ai_budget_mb,
+        cpu_cores,
+        free_disk_mb,
+        platform,
+    }
+}
+
+/// Recommend a full front-to-back offline stack (STT + VAD + OCR + Translation)
+/// while keeping safe RAM & CPU headroom for other apps.
+pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
+    let specs = detect_hardware_specs(models_dir);
+    let statuses = list_model_statuses(models_dir);
+    let is_mobile = specs.platform == "android" || specs.platform == "ios";
+
+    let lightest_model_ids = vec![
+        "qwen3-asr-0.6b".to_string(),
+        "silero-vad".to_string(),
+        "paddle-ocr-v5-mobile".to_string(),
+        "qwen3-0.6b-q4_k_m".to_string(),
+    ];
+
+    let (tier, tier_label, recommended_model_ids, estimated_ram_mb, reason) = if !is_mobile
+        && specs.total_ram_mb >= 28_000
+        && specs.ai_budget_mb >= 4_800
+        && specs.cpu_cores >= 8
+        && (specs.free_disk_mb == 0 || specs.free_disk_mb >= 6_000)
+    {
+        (
+            RecommendationTier::High,
+            "High-Accuracy Offline".to_string(),
+            vec![
+                "qwen3-asr-1.7b".to_string(),
+                "silero-vad".to_string(),
+                "paddle-ocr-v5-mobile".to_string(),
+                "hy-mt1.5-1.8b-q4_k_m".to_string(),
+            ],
+            3_780,
+            "32 GB+ class system detected: Qwen3-ASR 1.7B + PaddleOCR v5 + HY-MT1.5 1.8B deliver peak offline accuracy while keeping generous RAM headroom for other apps.".to_string(),
+        )
+    } else if !is_mobile
+        && specs.total_ram_mb >= 12_000
+        && specs.ai_budget_mb >= 2_800
+        && specs.cpu_cores >= 4
+        && (specs.free_disk_mb == 0 || specs.free_disk_mb >= 4_000)
+    {
+        (
+            RecommendationTier::Balanced,
+            "Balanced Offline".to_string(),
+            vec![
+                "qwen3-asr-0.6b".to_string(),
+                "silero-vad".to_string(),
+                "paddle-ocr-v5-mobile".to_string(),
+                "hy-mt1.5-1.8b-q4_k_m".to_string(),
+            ],
+            2_780,
+            "Balanced for multitasking: fast Qwen3-ASR 0.6B + PaddleOCR v5 + dedicated HY-MT1.5 1.8B translator with ample RAM left for browsers, games, and calls.".to_string(),
+        )
+    } else {
+        (
+            RecommendationTier::Light,
+            "Lightest Offline".to_string(),
+            lightest_model_ids.clone(),
+            1_930,
+            "Optimized for maximum headroom: lightest end-to-end offline stack (Qwen3-ASR 0.6B + PaddleOCR v5 + Qwen3 0.6B) so other apps stay fast and responsive.".to_string(),
+        )
+    };
+
+    let catalog = default_model_catalog();
+    let estimated_disk_mb: u64 = recommended_model_ids
+        .iter()
+        .filter_map(|id| catalog.iter().find(|e| e.id == *id))
+        .map(|e| e.approx_size_mb)
+        .sum();
+
+    let missing_model_ids: Vec<String> = recommended_model_ids
+        .iter()
+        .filter(|id| {
+            !statuses
+                .iter()
+                .any(|s| s.entry.id == **id && s.installed)
+        })
+        .cloned()
+        .collect();
+
+    let remaining_headroom_mb = specs.total_ram_mb.saturating_sub(estimated_ram_mb);
+
+    HardwareRecommendation {
+        specs,
+        tier,
+        tier_label,
+        reason,
+        recommended_model_ids,
+        missing_model_ids,
+        lightest_model_ids,
+        estimated_ram_mb,
+        estimated_disk_mb,
+        remaining_headroom_mb,
+    }
+}
+
+/// Recommended CPU thread count for background local LLM inference so other apps stay smooth.
+pub fn recommended_llm_threads() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cores / 2).clamp(2, 6)
+}
+
+#[cfg(windows)]
+fn detect_memory_mb() -> (u64, u64) {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+
+    // SAFETY: `status` is properly initialized with `dw_length = size_of::<MemoryStatusEx>()`.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok != 0 && status.ull_total_phys > 0 {
+        (
+            status.ull_total_phys / (1024 * 1024),
+            status.ull_avail_phys / (1024 * 1024),
+        )
+    } else {
+        (8192, 4096)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn detect_memory_mb() -> (u64, u64) {
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return (6144, 2560);
+    };
+    let mut total_kb = 0u64;
+    let mut avail_kb = 0u64;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        }
+    }
+    if total_kb > 0 {
+        (total_kb / 1024, avail_kb / 1024)
+    } else {
+        (6144, 2560)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+fn detect_memory_mb() -> (u64, u64) {
+    (8192, 4096)
+}
+
+#[cfg(windows)]
+fn detect_free_disk_mb(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    // Walk up until we find an existing directory so GetDiskFreeSpaceExW succeeds even before models_dir is created.
+    let mut target = path.to_path_buf();
+    while !target.exists() {
+        if !target.pop() {
+            break;
+        }
+    }
+    let query_path = if target.exists() {
+        target
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| Path::new("C:\\").to_path_buf())
+    };
+    let wide: Vec<u16> = query_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut avail = 0u64;
+    let mut total = 0u64;
+    let mut free = 0u64;
+    // SAFETY: `wide` is null-terminated UTF-16 and output pointers are valid stack locals.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    if ok != 0 {
+        avail / (1024 * 1024)
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_free_disk_mb(_path: &Path) -> u64 {
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardware_recommendation_returns_valid_headroom_and_stack() {
+        let dir = std::env::temp_dir().join("babellens-hw-test");
+        let rec = recommend_models(&dir);
+        assert!(rec.specs.total_ram_mb >= 1024);
+        assert!(rec.specs.cpu_cores >= 1);
+        assert!(rec.specs.reserved_headroom_mb > 0);
+        assert_eq!(rec.recommended_model_ids.len(), 4);
+        assert_eq!(rec.lightest_model_ids.len(), 4);
+        assert!(rec.estimated_ram_mb > 0);
+        assert!(rec.estimated_disk_mb > 0);
+    }
+}

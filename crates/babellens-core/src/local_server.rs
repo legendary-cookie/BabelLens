@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
 use crate::error::{BabelError, Result};
+use crate::hardware::recommended_llm_threads;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalServerStatus {
@@ -13,6 +14,44 @@ pub struct LocalServerStatus {
     pub base_url: String,
     pub model_path: Option<PathBuf>,
     pub detected_external: Option<String>,
+    pub bundled_bin: Option<PathBuf>,
+}
+
+/// Locate a bundled or installed `llama-server` executable.
+/// Search order: `<exe_dir>/bin/llama-server(.exe)`, `<exe_dir>/llama-server(.exe)`,
+/// `<models_dir>/bin/llama-server(.exe)`, then system `PATH`.
+pub fn find_bundled_llama_server(models_dir: &Path) -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for candidate in [dir.join("bin").join(bin_name), dir.join(bin_name)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let in_models = models_dir.join("bin").join(bin_name);
+    if in_models.is_file() {
+        return Some(in_models);
+    }
+
+    if let Some(paths) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&paths) {
+            let candidate = p.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
 }
 
 /// Manages an optional local `llama-server` child process for fully offline GGUF translation/vision,
@@ -52,20 +91,31 @@ impl LocalLlamaServer {
             ));
         }
 
-        let child = Command::new(llama_server_bin)
-            .arg("-m")
+        let threads = recommended_llm_threads().to_string();
+        let mut cmd = Command::new(llama_server_bin);
+        cmd.arg("-m")
             .arg(gguf_path)
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--port")
             .arg(self.port.to_string())
             .arg("-c")
-            .arg("4096")
+            .arg("2048")
+            .arg("-t")
+            .arg(&threads)
             .arg("-ngl")
             .arg("99")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW: keep local translation daemon completely silent with no console flash.
+            cmd.creation_flags(0x0800_0000);
+        }
+
+        let child = cmd
             .spawn()
             .map_err(|e| {
                 BabelError::Provider {
@@ -109,7 +159,7 @@ impl LocalLlamaServer {
         self.model_path = None;
     }
 
-    pub async fn status(&mut self) -> LocalServerStatus {
+    pub async fn status(&mut self, models_dir: &Path) -> LocalServerStatus {
         let running = self.is_running();
         let detected_external = if running {
             None
@@ -121,6 +171,7 @@ impl LocalLlamaServer {
             base_url: self.base_url(),
             model_path: self.model_path.clone(),
             detected_external,
+            bundled_bin: find_bundled_llama_server(models_dir),
         }
     }
 }
