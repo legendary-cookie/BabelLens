@@ -7,10 +7,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.ExifInterface
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
@@ -20,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -32,12 +36,22 @@ import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -47,7 +61,12 @@ class MainActivity : TauriActivity() {
     companion object {
         private const val REQ_RECORD_AUDIO = 1001
         private const val REQ_MEDIA_PROJECTION = 1002
+        private const val REQ_CAMERA_PERMISSION = 4202
+        private const val REQ_CAMERA_CAPTURE = 4203
+        private const val REQ_GALLERY_PICK = 4204
         private const val SAMPLE_RATE = 16000
+        private const val LENS_OCR_MAX_DIM = 1440
+        private const val LENS_DISPLAY_MAX_DIM = 1080
     }
 
     private var hostWebView: WebView? = null
@@ -60,6 +79,8 @@ class MainActivity : TauriActivity() {
     private var pendingNativeSpeech = false
     private var pendingSpeechLang = "auto"
     private var pendingOcrScript: String = "latin"
+    private var pendingPhotoScript: String = "auto"
+    private var pendingCameraFile: File? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
     @Volatile
@@ -136,6 +157,14 @@ class MainActivity : TauriActivity() {
             } else if (mode != null) {
                 notifyJsMicState("denied", mode)
             }
+        } else if (requestCode == REQ_CAMERA_PERMISSION) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                launchCameraCapture()
+            } else {
+                notifyJsOcrError("Camera permission denied")
+            }
         }
     }
 
@@ -156,6 +185,46 @@ class MainActivity : TauriActivity() {
             mainHandler.postDelayed({
                 captureOneFrameWithProjection(resultCode, data, pendingOcrScript)
             }, 250)
+        } else if (requestCode == REQ_CAMERA_CAPTURE) {
+            if (resultCode != Activity.RESULT_OK) {
+                return
+            }
+            val photoFile = pendingCameraFile
+            val script = pendingPhotoScript
+            if (photoFile == null || !photoFile.exists()) {
+                notifyJsOcrError("Captured photo file not found")
+                return
+            }
+            Thread({
+                try {
+                    val bmp = decodeSampledBitmapFromFile(photoFile, LENS_OCR_MAX_DIM)
+                    if (bmp == null) {
+                        notifyJsOcrError("Could not decode captured photo")
+                        return@Thread
+                    }
+                    processLensBitmap(bmp, script)
+                } catch (t: Throwable) {
+                    notifyJsOcrError("Camera photo OCR failed: ${t.message}")
+                }
+            }, "BabelCameraOcr").start()
+        } else if (requestCode == REQ_GALLERY_PICK) {
+            if (resultCode != Activity.RESULT_OK) {
+                return
+            }
+            val uri = data?.data ?: return
+            val script = pendingPhotoScript
+            Thread({
+                try {
+                    val bmp = decodeSampledBitmapFromUri(uri, LENS_OCR_MAX_DIM)
+                    if (bmp == null) {
+                        notifyJsOcrError("Could not decode selected photo")
+                        return@Thread
+                    }
+                    processLensBitmap(bmp, script)
+                } catch (t: Throwable) {
+                    notifyJsOcrError("Gallery photo OCR failed: ${t.message}")
+                }
+            }, "BabelGalleryOcr").start()
         }
     }
 
@@ -240,6 +309,248 @@ class MainActivity : TauriActivity() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchCameraCapture() {
+        try {
+            val lensDir = File(cacheDir, "lens").apply { mkdirs() }
+            val photoFile = File(lensDir, "photo.jpg")
+            pendingCameraFile = photoFile
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", photoFile)
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQ_CAMERA_CAPTURE)
+        } catch (t: Throwable) {
+            notifyJsOcrError("Could not launch camera: ${t.message}")
+        }
+    }
+
+    private fun computeInSampleSize(srcWidth: Int, srcHeight: Int, maxDim: Int): Int {
+        var inSampleSize = 1
+        var longest = maxOf(srcWidth, srcHeight)
+        while (longest / 2 >= maxDim) {
+            inSampleSize *= 2
+            longest /= 2
+        }
+        return inSampleSize
+    }
+
+    private fun applyExifAndScale(bitmap: Bitmap, orientation: Int, maxDim: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+        }
+        val oriented = if (!matrix.isIdentity) {
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            rotated
+        } else {
+            bitmap
+        }
+        return scaleDownBitmap(oriented, maxDim, recycleOriginal = true)
+    }
+
+    private fun scaleDownBitmap(bitmap: Bitmap, maxDim: Int, recycleOriginal: Boolean): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val longest = maxOf(w, h)
+        if (longest <= maxDim || w <= 0 || h <= 0) return bitmap
+        val scale = maxDim.toFloat() / longest.toFloat()
+        val targetW = (w * scale).toInt().coerceAtLeast(1)
+        val targetH = (h * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        if (recycleOriginal && scaled !== bitmap) {
+            bitmap.recycle()
+        }
+        return scaled
+    }
+
+    private fun decodeSampledBitmapFromFile(file: File, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+        val orientation = try {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } catch (_: Throwable) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        return applyExifAndScale(decoded, orientation, maxDim)
+    }
+
+    private fun decodeSampledBitmapFromUri(uri: Uri, maxDim: Int): Bitmap? {
+        // Read the content URI in a single pass first so Android 14+ Photo Picker URIs never fail on re-open.
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        if (bytes.isEmpty()) return null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val src = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+                val bmp = android.graphics.ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > maxDim) {
+                        val scale = maxDim.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+                return bmp
+            } catch (_: Throwable) {
+                // Fall through to BitmapFactory
+            }
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val orientation = try {
+            ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } catch (_: Throwable) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        return applyExifAndScale(decoded, orientation, maxDim)
+    }
+
+    private fun decodeSampledBitmapFromBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        return scaleDownBitmap(decoded, maxDim, recycleOriginal = true)
+    }
+
+    private fun processLensBitmap(bitmap: Bitmap, script: String) {
+        val norm = script.trim().lowercase()
+        val recognizer = when {
+            norm.isBlank() || norm == "auto" || norm.startsWith("zh") || norm == "chinese" || norm == "yue" || norm.startsWith("yue-") ->
+                TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+            norm.startsWith("ja") || norm == "japanese" ->
+                TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+            norm.startsWith("ko") || norm == "korean" ->
+                TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+            else ->
+                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        }
+
+        val ocrW = bitmap.width.toFloat().coerceAtLeast(1f)
+        val ocrH = bitmap.height.toFloat().coerceAtLeast(1f)
+
+        val displayBmp = scaleDownBitmap(bitmap, LENS_DISPLAY_MAX_DIM, recycleOriginal = false)
+        val outW = displayBmp.width
+        val outH = displayBmp.height
+        val imageDataUrl = try {
+            val baos = ByteArrayOutputStream()
+            displayBmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            "data:image/jpeg;base64,$b64"
+        } finally {
+            if (displayBmp !== bitmap) {
+                displayBmp.recycle()
+            }
+        }
+
+        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        recognizer.process(inputImage)
+            .addOnSuccessListener { visionText ->
+                try {
+                    val blocksArr = JSONArray()
+                    for (block in visionText.textBlocks) {
+                        val rect = block.boundingBox ?: continue
+                        val nx = (rect.left / ocrW).coerceIn(0f, 1f)
+                        val ny = (rect.top / ocrH).coerceIn(0f, 1f)
+                        val nw = (rect.width() / ocrW).coerceIn(0f, 1f)
+                        val nh = (rect.height() / ocrH).coerceIn(0f, 1f)
+                        val obj = JSONObject()
+                        obj.put("text", block.text)
+                        obj.put("x", (nx * outW).toInt())
+                        obj.put("y", (ny * outH).toInt())
+                        obj.put("w", (nw * outW).toInt())
+                        obj.put("h", (nh * outH).toInt())
+                        obj.put("nx", nx.toDouble())
+                        obj.put("ny", ny.toDouble())
+                        obj.put("nw", nw.toDouble())
+                        obj.put("nh", nh.toDouble())
+                        blocksArr.put(obj)
+                    }
+                    val payload = JSONObject().apply {
+                        put("imageDataUrl", imageDataUrl)
+                        put("width", outW)
+                        put("height", outH)
+                        put("blocks", blocksArr)
+                    }
+                    notifyJsPhotoOcrResult(payload.toString())
+                } catch (t: Throwable) {
+                    notifyJsOcrError("Photo OCR serialization failed: ${t.message}")
+                } finally {
+                    try { recognizer.close() } catch (_: Throwable) {}
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+            .addOnFailureListener { e ->
+                try { recognizer.close() } catch (_: Throwable) {}
+                if (!bitmap.isRecycled) bitmap.recycle()
+                notifyJsOcrError(e.message ?: "ML Kit photo OCR failed")
+            }
+    }
+
+    private fun notifyJsPhotoOcrResult(json: String) {
+        val wv = hostWebView ?: return
+        val escaped = JSONObject.quote(json)
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__BABEL_ANDROID_PHOTO_OCR__ && window.__BABEL_ANDROID_PHOTO_OCR__($escaped);",
+                null
+            )
+        }
     }
 
     private fun notifyJsMicState(state: String, mode: String) {
@@ -628,6 +939,58 @@ class MainActivity : TauriActivity() {
                 val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
             }
+        }
+
+        @JavascriptInterface
+        fun captureCameraPhoto(script: String) {
+            pendingPhotoScript = script.ifBlank { "auto" }
+            runOnUiThread {
+                if (!hasCameraPermission()) {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity,
+                        arrayOf(Manifest.permission.CAMERA),
+                        REQ_CAMERA_PERMISSION
+                    )
+                } else {
+                    launchCameraCapture()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        @Suppress("DEPRECATION")
+        fun pickGalleryPhoto(script: String) {
+            pendingPhotoScript = script.ifBlank { "auto" }
+            runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "image/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                    }
+                    startActivityForResult(intent, REQ_GALLERY_PICK)
+                } catch (t: Throwable) {
+                    notifyJsOcrError("Could not open gallery: ${t.message}")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun testPhotoOcrFromBase64(base64Jpeg: String, script: String) {
+            val resolvedScript = script.ifBlank { "auto" }
+            Thread({
+                try {
+                    val clean = base64Jpeg.substringAfter("base64,", base64Jpeg).trim()
+                    val bytes = Base64.decode(clean, Base64.DEFAULT)
+                    val bmp = decodeSampledBitmapFromBytes(bytes, LENS_OCR_MAX_DIM)
+                    if (bmp == null) {
+                        notifyJsOcrError("Could not decode base64 image")
+                        return@Thread
+                    }
+                    processLensBitmap(bmp, resolvedScript)
+                } catch (t: Throwable) {
+                    notifyJsOcrError("Base64 photo OCR failed: ${t.message}")
+                }
+            }, "BabelBase64Ocr").start()
         }
 
         @JavascriptInterface

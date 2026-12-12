@@ -5,6 +5,7 @@ import {
   Aperture,
   ArrowClockwise,
   ArrowsLeftRight,
+  Camera,
   ChatsCircle,
   Check,
   Copy,
@@ -12,6 +13,7 @@ import {
   Eye,
   EyeSlash,
   Headphones,
+  Image as ImageIcon,
   MagnifyingGlass,
   PaperPlaneRight,
   Play,
@@ -22,6 +24,7 @@ import {
   Stop,
   Trash,
 } from "@phosphor-icons/react";
+import pkg from "../package.json";
 import { LanguagePicker } from "./components/LanguagePicker";
 import { UI_LANGUAGES, createTranslator } from "./i18n";
 import type {
@@ -45,6 +48,35 @@ import type {
 type MainView = "listen" | "conversation" | "lens" | "preferences";
 type PrefSection = "speech" | "translate" | "vision" | "models" | "overlay";
 
+type AndroidPhotoOcrPayload = {
+  imageDataUrl: string;
+  width: number;
+  height: number;
+  blocks: Array<{
+    text: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    nx: number;
+    ny: number;
+    nw: number;
+    nh: number;
+  }>;
+};
+
+type PhotoLensState = {
+  imageDataUrl: string;
+  blocks: Array<{
+    text: string;
+    translated: string;
+    nx: number;
+    ny: number;
+    nw: number;
+    nh: number;
+  }>;
+};
+
 declare global {
   interface Window {
     BabelAndroid?: {
@@ -59,6 +91,8 @@ declare global {
       startMicCapture?: (mode: string) => string;
       stopMicCapture?: () => void;
       captureScreenOnce?: (script: string) => void;
+      captureCameraPhoto?: (script: string) => void;
+      pickGalleryPhoto?: (script: string) => void;
       hasOverlayPermission?: () => boolean;
       requestOverlayPermission?: () => void;
       showOverlaySubtitle?: (text: string) => void;
@@ -74,6 +108,7 @@ declare global {
     ) => void;
     __BABEL_ANDROID_OCR__?: (json: string, width: number, height: number) => void;
     __BABEL_ANDROID_OCR_ERR__?: (err: string) => void;
+    __BABEL_ANDROID_PHOTO_OCR__?: (payloadJson: string) => void;
   }
 }
 
@@ -242,7 +277,11 @@ export default function App() {
   const [androidMicOk, setAndroidMicOk] = useState(true);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const [photoLens, setPhotoLens] = useState<PhotoLensState | null>(null);
+  const [photoLensLoading, setPhotoLensLoading] = useState(false);
+  const [photoLensShowOriginal, setPhotoLensShowOriginal] = useState(false);
 
+  const photoLensReqRef = useRef(0);
   const cfgRef = useRef<AppConfig | null>(null);
   cfgRef.current = cfg;
   const statusRef = useRef<RuntimeStatus>(status);
@@ -330,6 +369,22 @@ export default function App() {
       notify("err", String(e));
     }
   }, [cfg?.source_language, notify, status.platform]);
+
+  const handleCaptureCamera = useCallback(() => {
+    if (window.BabelAndroid?.captureCameraPhoto) {
+      window.BabelAndroid.captureCameraPhoto(cfg?.source_language ?? "latin");
+    } else {
+      notify("err", "Camera capture is only available on Android.");
+    }
+  }, [cfg?.source_language, notify]);
+
+  const handlePickGallery = useCallback(() => {
+    if (window.BabelAndroid?.pickGalleryPhoto) {
+      window.BabelAndroid.pickGalleryPhoto(cfg?.source_language ?? "latin");
+    } else {
+      notify("err", "Photo gallery picker is only available on Android.");
+    }
+  }, [cfg?.source_language, notify]);
 
   const handleToggleOverlay = useCallback(async () => {
     if (!IS_TAURI) return;
@@ -556,6 +611,80 @@ export default function App() {
       notify("err", err);
     };
 
+    window.__BABEL_ANDROID_PHOTO_OCR__ = (payloadJson: string) => {
+      const reqId = ++photoLensReqRef.current;
+      let payload: AndroidPhotoOcrPayload;
+      try {
+        payload = JSON.parse(payloadJson) as AndroidPhotoOcrPayload;
+      } catch (e) {
+        notify("err", `Invalid photo OCR payload: ${String(e)}`);
+        return;
+      }
+
+      const rawBlocks = Array.isArray(payload.blocks) ? payload.blocks : [];
+      const initialBlocks = rawBlocks.map((b) => ({
+        text: (b.text ?? "").trim(),
+        translated: "",
+        nx: b.nx,
+        ny: b.ny,
+        nw: b.nw,
+        nh: b.nh,
+      }));
+
+      setPhotoLensShowOriginal(false);
+      setPhotoLens({
+        imageDataUrl: payload.imageDataUrl,
+        blocks: initialBlocks,
+      });
+
+      if (initialBlocks.length === 0) {
+        setPhotoLensLoading(false);
+        return;
+      }
+
+      setPhotoLensLoading(true);
+      const c = cfgRef.current;
+
+      const run = async () => {
+        const translatedBlocks = await Promise.all(
+          initialBlocks.map(async (b) => {
+            if (!b.text || !c?.translate.enabled) {
+              return { ...b, translated: b.text };
+            }
+            try {
+              if (c.translate.backend === "android_ml_kit") {
+                const tr = await translateWithAndroidMlKit(
+                  b.text,
+                  c.source_language,
+                  c.target_language
+                );
+                return { ...b, translated: tr?.trim() || b.text };
+              }
+              const res = await invoke<{ translated_text?: string }>("translate_manual", {
+                text: b.text,
+              });
+              return { ...b, translated: res?.translated_text?.trim() || b.text };
+            } catch {
+              return { ...b, translated: b.text };
+            }
+          })
+        );
+
+        if (photoLensReqRef.current !== reqId) return;
+        setPhotoLens({
+          imageDataUrl: payload.imageDataUrl,
+          blocks: translatedBlocks,
+        });
+        setPhotoLensLoading(false);
+      };
+
+      run().catch((e) => {
+        if (photoLensReqRef.current !== reqId) return;
+        setPhotoLensLoading(false);
+        notify("err", String(e));
+      });
+    };
+
     return () => {
       unlistenPipe.then((f) => f());
       unlistenDl.then((f) => f());
@@ -567,6 +696,7 @@ export default function App() {
       delete window.__BABEL_ANDROID_TRANSLATE_RES__;
       delete window.__BABEL_ANDROID_OCR__;
       delete window.__BABEL_ANDROID_OCR_ERR__;
+      delete window.__BABEL_ANDROID_PHOTO_OCR__;
     };
   }, [handleCaptureOnce, handleToggleOverlay, notify, refreshModels, refreshTargets, speakText]);
 
@@ -1002,6 +1132,9 @@ export default function App() {
           <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
             BabelLens
           </span>
+          <span className="text-[10px] font-mono-num text-[#6E6E75] tracking-tight">
+            v{pkg.version}
+          </span>
         </div>
         <span className="text-[11px] font-mono-num text-[#6E6E75] uppercase">
           {viewLabel}
@@ -1021,12 +1154,20 @@ export default function App() {
               sidebarCollapsed ? "flex-col gap-3" : "justify-between px-2.5"
             }`}
           >
-            <div className="flex items-center gap-3">
+            <div
+              className="flex items-center gap-2.5 min-w-0"
+              title={`BabelLens v${pkg.version}`}
+            >
               <ZigguratMark />
               {!sidebarCollapsed && (
-                <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
-                  BabelLens
-                </span>
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
+                    BabelLens
+                  </span>
+                  <span className="text-[10px] font-mono-num text-[#6E6E75] tracking-tight">
+                    v{pkg.version}
+                  </span>
+                </div>
               )}
             </div>
             <button
@@ -1849,25 +1990,50 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2">
-                {!isAndroid && (
-                  <button
-                    onClick={toggleVision}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                      status.vision_running
-                        ? "bg-[#222228] text-[#F4F3F0]"
-                        : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
-                    }`}
-                  >
-                    {status.vision_running ? <EyeSlash size={14} /> : <Eye size={14} />}
-                    {status.vision_running ? t("stopWatch") : t("liveWatch")}
-                  </button>
+                {isAndroid ? (
+                  <>
+                    <button
+                      onClick={handleCaptureCamera}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                    >
+                      <Camera size={14} weight="fill" />
+                      {t("cameraLens")}
+                    </button>
+                    <button
+                      onClick={handlePickGallery}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#18181C] hover:bg-[#222228] text-[#E4E3DF] text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                    >
+                      <ImageIcon size={14} />
+                      {t("galleryPhoto")}
+                    </button>
+                    <button
+                      onClick={handleCaptureOnce}
+                      className="px-3 py-1.5 rounded-lg bg-[#18181C] hover:bg-[#222228] text-[#E4E3DF] text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                    >
+                      {t("screenSnip")}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={toggleVision}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                        status.vision_running
+                          ? "bg-[#222228] text-[#F4F3F0]"
+                          : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
+                      }`}
+                    >
+                      {status.vision_running ? <EyeSlash size={14} /> : <Eye size={14} />}
+                      {status.vision_running ? t("stopWatch") : t("liveWatch")}
+                    </button>
+                    <button
+                      onClick={handleCaptureOnce}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                    >
+                      {t("snipOnce")}
+                    </button>
+                  </>
                 )}
-                <button
-                  onClick={handleCaptureOnce}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
-                >
-                  {t("snipOnce")}
-                </button>
               </div>
             </header>
 
@@ -1976,7 +2142,156 @@ export default function App() {
               )}
 
               <div className="overflow-y-auto px-4 md:px-8 py-6 select-text">
-                {visionFeed.length === 0 ? (
+                {photoLens ? (
+                  <div className="max-w-3xl mx-auto space-y-5">
+                    {/* Top mini bar: Translated / Original toggle + Clear */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="inline-flex items-center bg-[#141417] border border-white/[0.08] rounded-lg p-0.5 text-[11px]">
+                          <button
+                            onClick={() => setPhotoLensShowOriginal(false)}
+                            className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                              !photoLensShowOriginal
+                                ? "bg-[#D95D39] text-white"
+                                : "text-[#8B8B90] hover:text-[#F4F3F0]"
+                            }`}
+                          >
+                            {t("showTranslated")}
+                          </button>
+                          <button
+                            onClick={() => setPhotoLensShowOriginal(true)}
+                            className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                              photoLensShowOriginal
+                                ? "bg-[#222228] text-[#F4F3F0]"
+                                : "text-[#8B8B90] hover:text-[#F4F3F0]"
+                            }`}
+                          >
+                            {t("showOriginal")}
+                          </button>
+                        </div>
+                        {photoLensLoading && (
+                          <span className="text-[11px] text-[#D95D39] animate-pulse">
+                            {t("translatingPhoto")}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => {
+                          photoLensReqRef.current += 1;
+                          setPhotoLens(null);
+                          setPhotoLensLoading(false);
+                        }}
+                        className="text-xs text-[#8B8B90] hover:text-[#F4F3F0] px-2 py-1 rounded-md hover:bg-white/[0.04] transition cursor-pointer"
+                      >
+                        {t("clear")}
+                      </button>
+                    </div>
+
+                    {/* AR-style Photo Overlay */}
+                    <div className="relative w-full rounded-xl overflow-hidden bg-black border border-white/[0.08]">
+                      <img
+                        src={photoLens.imageDataUrl}
+                        alt="Captured photo"
+                        className="w-full h-auto block"
+                      />
+                      {!photoLensShowOriginal &&
+                        photoLens.blocks.map((b, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              position: "absolute",
+                              left: `${b.nx * 100}%`,
+                              top: `${b.ny * 100}%`,
+                              minWidth: `${b.nw * 100}%`,
+                              maxWidth: "96%",
+                              minHeight: `${b.nh * 100}%`,
+                            }}
+                            className="bg-[#0A0A0B]/90 text-[#F4F3F0] px-1.5 py-0.5 rounded text-[11px] leading-tight border border-[#D95D39]/40 shadow-sm"
+                          >
+                            {b.translated || b.text}
+                          </div>
+                        ))}
+                    </div>
+
+                    {/* Copyable blocks list or empty state */}
+                    {photoLens.blocks.length === 0 ? (
+                      <div className="rounded-xl bg-[#141417] border border-white/[0.06] px-4 py-5 text-center text-xs text-[#8B8B90]">
+                        {t("noTextDetected")}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-[#141417] border border-white/[0.06] divide-y divide-white/[0.06]">
+                        {photoLens.blocks.map((b, idx) => {
+                          const blockId = `photo-block-${idx}`;
+                          const displayTranslated = b.translated || b.text;
+                          return (
+                            <div
+                              key={blockId}
+                              className="px-4 py-3 flex items-start justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <p className="text-xs text-[#8B8B90] leading-relaxed break-words">
+                                  {b.text}
+                                </p>
+                                <p className="text-sm text-[#F4F3F0] font-medium leading-snug break-words flex items-baseline gap-1.5">
+                                  <span className="text-[#D95D39] text-xs shrink-0">
+                                    {arrowGlyph}
+                                  </span>
+                                  <span>{displayTranslated}</span>
+                                </p>
+                              </div>
+                              <button
+                                onClick={() => copyText(blockId, displayTranslated)}
+                                className="shrink-0 p-1.5 rounded-md bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6] hover:text-[#F4F3F0] transition cursor-pointer"
+                                title={t("copy")}
+                              >
+                                {copiedId === blockId ? <Check size={13} /> : <Copy size={13} />}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {visionFeed.length > 0 && (
+                      <div className="pt-4 border-t border-white/[0.06] divide-y divide-white/[0.06]">
+                        {visionFeed.map((item) => {
+                          const l = item.result.latency;
+                          return (
+                            <article key={item.id} className="py-5 first:pt-0 space-y-2 group">
+                              <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
+                                <span>Screen · {item.result.blocks.length} lines</span>
+                                <div className="flex items-center gap-3 font-mono-num">
+                                  <span>
+                                    {l.capture_ms}ms cap · {l.inference_ms}ms ocr · {l.translate_ms}ms tr
+                                  </span>
+                                  <button
+                                    onClick={() =>
+                                      copyText(
+                                        item.id,
+                                        item.result.translated_full_text || item.result.full_text
+                                      )
+                                    }
+                                    className="hover:text-[#F4F3F0] cursor-pointer"
+                                  >
+                                    {copiedId === item.id ? <Check size={13} /> : <Copy size={13} />}
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-[13px] text-[#8B8B90] whitespace-pre-wrap leading-relaxed">
+                                {item.result.full_text}
+                              </p>
+                              {item.result.translated_full_text && (
+                                <p className="text-[15px] text-[#F4F3F0] font-medium whitespace-pre-wrap leading-relaxed">
+                                  {item.result.translated_full_text}
+                                </p>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : visionFeed.length === 0 ? (
                   isAndroid ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
                       <div className="w-full max-w-sm rounded-2xl bg-[#141417] border border-white/[0.08] p-6 flex flex-col items-center gap-3">
@@ -1989,12 +2304,28 @@ export default function App() {
                         <p className="text-xs text-[#8B8B90] leading-relaxed">
                           {t("mobileLensHint")}
                         </p>
-                        <button
-                          onClick={handleCaptureOnce}
-                          className="mt-1 px-4 py-2 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
-                        >
-                          {t("snipOnce")}
-                        </button>
+                        <div className="mt-2 w-full flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            onClick={handleCaptureCamera}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                          >
+                            <Camera size={14} weight="fill" />
+                            {t("cameraLens")}
+                          </button>
+                          <button
+                            onClick={handlePickGallery}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#18181C] hover:bg-[#222228] text-[#E4E3DF] text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                          >
+                            <ImageIcon size={14} />
+                            {t("galleryPhoto")}
+                          </button>
+                          <button
+                            onClick={handleCaptureOnce}
+                            className="px-3.5 py-2 rounded-lg bg-[#18181C] hover:bg-[#222228] text-[#E4E3DF] text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                          >
+                            {t("snipOnce")}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
@@ -2545,6 +2876,9 @@ export default function App() {
                             className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
                           />
                         </div>
+                        <p className="sm:col-span-2 text-[11px] text-[#6E6E75]">
+                          Requires an OpenAI API key from platform.openai.com/api-keys
+                        </p>
                       </div>
                     )}
 

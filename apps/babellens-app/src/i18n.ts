@@ -102,7 +102,14 @@ export type UiKey =
   | "remove"
   | "windows"
   | "displaysAndRegions"
-  | "filterPlaceholder";
+  | "filterPlaceholder"
+  | "cameraLens"
+  | "galleryPhoto"
+  | "screenSnip"
+  | "showOriginal"
+  | "showTranslated"
+  | "noTextDetected"
+  | "translatingPhoto";
 
 export type Dict = Record<UiKey, string>;
 
@@ -193,6 +200,13 @@ const EN: Dict = {
   windows: "Windows",
   displaysAndRegions: "Displays & Regions",
   filterPlaceholder: "Filter…",
+  cameraLens: "Camera",
+  galleryPhoto: "Photo",
+  screenSnip: "Screen",
+  showOriginal: "Original",
+  showTranslated: "Translated",
+  noTextDetected: "No text detected in photo",
+  translatingPhoto: "Translating photo…",
 };
 
 export const DICTS: Record<string, Dict> = {
@@ -280,6 +294,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "窗口",
     displaysAndRegions: "显示器与区域",
     filterPlaceholder: "筛选…",
+    cameraLens: "相机",
+    galleryPhoto: "相册",
+    screenSnip: "截屏",
+    showOriginal: "原图",
+    showTranslated: "译文",
+    noTextDetected: "照片中未检测到文字",
+    translatingPhoto: "正在翻译照片…",
   },
   es: {
     listen: "Escuchar",
@@ -364,6 +385,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Ventanas",
     displaysAndRegions: "Pantallas y regiones",
     filterPlaceholder: "Filtrar…",
+    cameraLens: "Cámara",
+    galleryPhoto: "Foto",
+    screenSnip: "Pantalla",
+    showOriginal: "Original",
+    showTranslated: "Traducido",
+    noTextDetected: "No se detectó texto en la foto",
+    translatingPhoto: "Traduciendo foto…",
   },
   fr: {
     listen: "Écouter",
@@ -448,6 +476,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Fenêtres",
     displaysAndRegions: "Écrans et régions",
     filterPlaceholder: "Filtrer…",
+    cameraLens: "Caméra",
+    galleryPhoto: "Photo",
+    screenSnip: "Écran",
+    showOriginal: "Original",
+    showTranslated: "Traduit",
+    noTextDetected: "Aucun texte détecté sur la photo",
+    translatingPhoto: "Traduction de la photo…",
   },
   ru: {
     listen: "Слушать",
@@ -532,6 +567,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Окна",
     displaysAndRegions: "Экраны и области",
     filterPlaceholder: "Фильтр…",
+    cameraLens: "Камера",
+    galleryPhoto: "Фото",
+    screenSnip: "Экран",
+    showOriginal: "Оригинал",
+    showTranslated: "Перевод",
+    noTextDetected: "Текст на фото не обнаружен",
+    translatingPhoto: "Перевод фото…",
   },
   ar: {
     listen: "استماع",
@@ -616,6 +658,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "النوافذ",
     displaysAndRegions: "الشاشات والمناطق",
     filterPlaceholder: "تصفية…",
+    cameraLens: "الكاميرا",
+    galleryPhoto: "صورة",
+    screenSnip: "الشاشة",
+    showOriginal: "الأصلي",
+    showTranslated: "المترجم",
+    noTextDetected: "لم يتم اكتشاف نص في الصورة",
+    translatingPhoto: "جارٍ ترجمة الصورة…",
   },
   ja: {
     listen: "リスニング",
@@ -700,6 +749,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "ウィンドウ",
     displaysAndRegions: "画面と範囲",
     filterPlaceholder: "絞り込み…",
+    cameraLens: "カメラ",
+    galleryPhoto: "写真",
+    screenSnip: "画面",
+    showOriginal: "原文",
+    showTranslated: "翻訳",
+    noTextDetected: "写真にテキストが見つかりませんでした",
+    translatingPhoto: "写真を翻訳中…",
   },
   ko: {
     listen: "듣기",
@@ -784,6 +840,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "창",
     displaysAndRegions: "디스플레이 및 영역",
     filterPlaceholder: "필터…",
+    cameraLens: "카메라",
+    galleryPhoto: "사진",
+    screenSnip: "화면",
+    showOriginal: "원본",
+    showTranslated: "번역",
+    noTextDetected: "사진에서 텍스트가 감지되지 않았습니다",
+    translatingPhoto: "사진 번역 중…",
   },
   de: {
     listen: "Zuhören",
@@ -868,6 +931,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Fenster",
     displaysAndRegions: "Displays & Bereiche",
     filterPlaceholder: "Filtern…",
+    cameraLens: "Kamera",
+    galleryPhoto: "Foto",
+    screenSnip: "Bildschirm",
+    showOriginal: "Original",
+    showTranslated: "Übersetzt",
+    noTextDetected: "Kein Text im Foto erkannt",
+    translatingPhoto: "Foto wird übersetzt…",
   },
   pt: {
     listen: "Ouvir",
@@ -952,6 +1022,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Janelas",
     displaysAndRegions: "Telas e regiões",
     filterPlaceholder: "Filtrar…",
+    cameraLens: "Câmera",
+    galleryPhoto: "Foto",
+    screenSnip: "Tela",
+    showOriginal: "Original",
+    showTranslated: "Traduzido",
+    noTextDetected: "Nenhum texto detectado na foto",
+    translatingPhoto: "Traduzindo foto…",
   },
   id: {
     listen: "Dengar",
@@ -1036,6 +1113,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Jendela",
     displaysAndRegions: "Layar & Area",
     filterPlaceholder: "Filter…",
+    cameraLens: "Kamera",
+    galleryPhoto: "Foto",
+    screenSnip: "Layar",
+    showOriginal: "Asli",
+    showTranslated: "Terjemahan",
+    noTextDetected: "Tidak ada teks terdeteksi di foto",
+    translatingPhoto: "Menerjemahkan foto…",
   },
   vi: {
     listen: "Nghe",
@@ -1120,6 +1204,13 @@ export const DICTS: Record<string, Dict> = {
     windows: "Cửa sổ",
     displaysAndRegions: "Màn hình & Khu vực",
     filterPlaceholder: "Lọc…",
+    cameraLens: "Máy ảnh",
+    galleryPhoto: "Ảnh",
+    screenSnip: "Màn hình",
+    showOriginal: "Gốc",
+    showTranslated: "Đã dịch",
+    noTextDetected: "Không phát hiện văn bản trong ảnh",
+    translatingPhoto: "Đang dịch ảnh…",
   },
 };
 
