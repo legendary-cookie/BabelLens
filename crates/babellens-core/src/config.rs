@@ -71,6 +71,7 @@ impl Default for CustomEndpointConfig {
 pub enum SttBackendKind {
     LocalQwen3Asr,
     LocalWhisper,
+    AndroidNativeSpeech,
     OpenAi,
     Groq,
     Gemini,
@@ -95,8 +96,13 @@ pub struct SttConfig {
 
 impl Default for SttConfig {
     fn default() -> Self {
+        #[cfg(target_os = "android")]
+        let default_backend = SttBackendKind::AndroidNativeSpeech;
+        #[cfg(not(target_os = "android"))]
+        let default_backend = SttBackendKind::LocalQwen3Asr;
+
         Self {
-            backend: SttBackendKind::LocalQwen3Asr,
+            backend: default_backend,
             local_model_id: "qwen3-asr-0.6b".to_string(),
             use_vad: true,
             vad_threshold: 0.45,

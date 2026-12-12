@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use babellens_core::audio::EnergySegmenter;
+#[cfg(target_os = "android")]
+use babellens_core::config::SttBackendKind;
 use babellens_core::config::{AppConfig, TranslateBackendKind, VisionBackendKind};
 use babellens_core::hardware::{HardwareRecommendation, recommend_models};
 use babellens_core::local_server::{
@@ -891,6 +893,19 @@ async fn toggle_overlay(
 }
 
 #[tauri::command]
+async fn submit_mobile_transcript(
+    state: State<'_, RuntimeState>,
+    text: String,
+    conversation_mode: bool,
+) -> Result<Option<FeedItem>, String> {
+    state
+        .pipeline
+        .process_external_transcript(&text, conversation_mode, "android-speech")
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn submit_mobile_ocr_blocks(
     state: State<'_, RuntimeState>,
     blocks_json: String,
@@ -1121,6 +1136,17 @@ pub fn run() {
         .unwrap_or_else(|_| PathBuf::from("babellens-config.json"));
     let is_first_launch = !config_path.exists();
     let mut initial_cfg = AppConfig::load_from_path(&config_path).unwrap_or_default();
+    #[cfg(target_os = "android")]
+    {
+        // Local sherpa-onnx is desktop-only; auto-migrate saved Android configs to built-in Android SpeechRecognizer.
+        if matches!(
+            initial_cfg.stt.backend,
+            SttBackendKind::LocalQwen3Asr | SttBackendKind::LocalWhisper
+        ) {
+            initial_cfg.stt.backend = SttBackendKind::AndroidNativeSpeech;
+            let _ = initial_cfg.save_to_path(&config_path);
+        }
+    }
     if is_first_launch && let Ok(root) = initial_cfg.resolved_models_dir() {
         // On a fresh portable offline bundle launch, default Vision to local PaddleOCR v5 if bundled.
         if root.join("paddle-ocr-v5-mobile").join("det.onnx").is_file() {
@@ -1293,6 +1319,7 @@ pub fn run() {
             start_audio,
             stop_audio,
             push_mobile_audio_pcm,
+            submit_mobile_transcript,
             start_conversation,
             stop_conversation,
             capture_once,

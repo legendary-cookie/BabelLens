@@ -68,6 +68,7 @@ export interface CustomEndpointConfig {
 export type SttBackendKind =
   | "local_qwen3_asr"
   | "local_whisper"
+  | "android_native_speech"
   | "open_ai"
   | "groq"
   | "gemini"

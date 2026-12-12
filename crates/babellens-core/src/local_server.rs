@@ -93,6 +93,12 @@ impl LocalLlamaServer {
 
         let threads = recommended_llm_threads().to_string();
         let mut cmd = Command::new(llama_server_bin);
+        if let Some(bin_dir) = llama_server_bin.parent()
+            && !bin_dir.as_os_str().is_empty()
+        {
+            // Ensure ggml-cpu-*.dll backend plugins next to llama-server.exe are always found.
+            cmd.current_dir(bin_dir);
+        }
         cmd.arg("-m")
             .arg(gguf_path)
             .arg("--host")

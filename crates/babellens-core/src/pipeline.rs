@@ -238,6 +238,114 @@ impl Pipeline {
         Ok(Some(item))
     }
 
+    /// Process a transcript produced externally (e.g. Android native SpeechRecognizer)
+    /// with language detection, optional auto-speaker routing, and non-fatal translation.
+    pub async fn process_external_transcript(
+        &self,
+        text: &str,
+        conversation_mode: bool,
+        provider_name: &str,
+    ) -> Result<Option<FeedItem>> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let cfg = self.config().await;
+        let detected_code = crate::lang::detect_language(trimmed).map(|d| d.code.to_string());
+        let detected_display = detected_code
+            .as_deref()
+            .map(crate::lang::language_display_name);
+
+        let speaker = if conversation_mode {
+            if cfg.conversation.auto_detect_speaker {
+                let p1_code = crate::lang::normalize_lang_code(&cfg.conversation.person1_language);
+                let p2_code = crate::lang::normalize_lang_code(&cfg.conversation.person2_language);
+                match detected_code.as_deref() {
+                    Some(c) if c == p2_code && p2_code != p1_code => SpeakerRole::Person2,
+                    Some(c) if c == p1_code => SpeakerRole::Person1,
+                    _ => cfg.conversation.active_speaker,
+                }
+            } else {
+                cfg.conversation.active_speaker
+            }
+        } else {
+            SpeakerRole::Unknown
+        };
+
+        let (speaker_label, src_hint, target_lang) = resolve_speaker_routing(&cfg, speaker);
+        let t_tr = Instant::now();
+        let mut cache_hits = 0usize;
+        let (translation, translate_provider) = if cfg.translate.enabled {
+            match self.get_translate_provider(&cfg).await {
+                Ok(tr) => {
+                    let src = detected_code.as_deref().unwrap_or(src_hint.as_str());
+                    match self.translate_with(tr.as_ref(), trimmed, src, &target_lang).await {
+                        Ok((translated, prov, cached)) => {
+                            if cached {
+                                cache_hits = 1;
+                            }
+                            (Some(translated), Some(prov))
+                        }
+                        Err(e) => {
+                            self.emit(PipelineEvent::Warning {
+                                message: format!("Translation unavailable: {e}"),
+                            });
+                            (None, None)
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.emit(PipelineEvent::Warning {
+                        message: format!("Translation unavailable: {e}"),
+                    });
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+        let translate_ms = t_tr.elapsed().as_millis() as u64;
+
+        let subtitle_text = match speaker {
+            SpeakerRole::Unknown => translation.clone().unwrap_or_else(|| trimmed.to_string()),
+            _ => format!(
+                "{}: {}",
+                speaker_label,
+                translation.as_deref().unwrap_or(trimmed)
+            ),
+        };
+
+        let has_translation = translate_provider.is_some();
+        let item = FeedItem::Speech {
+            id: Uuid::new_v4(),
+            speaker,
+            speaker_label,
+            transcript: trimmed.to_string(),
+            translation,
+            source_language: detected_display,
+            target_language: target_lang,
+            stt_provider: provider_name.to_string(),
+            translate_provider,
+            latency: LatencyMetrics {
+                capture_ms: 0,
+                inference_ms: 0,
+                translate_ms,
+                total_ms: translate_ms,
+                cache_hits,
+                translated_count: usize::from(has_translation),
+            },
+            timestamp: chrono::Utc::now(),
+        };
+
+        self.push_history(item.clone()).await;
+        self.emit(PipelineEvent::OverlayUpdate {
+            blocks: Vec::new(),
+            subtitle: Some(subtitle_text),
+            target_rect: None,
+        });
+        Ok(Some(item))
+    }
+
     /// Run STT with auto language detection and AUTOMATICALLY identify whether Person 1 or Person 2
     /// spoke by matching the detected language against `person1_language` and `person2_language`.
     pub async fn process_auto_conversation_chunk(
@@ -284,13 +392,20 @@ impl Pipeline {
         let mut cache_hits = 0usize;
         let (translation, translate_provider) = if let Some(tr) = translator.as_deref() {
             let src = detected_code.as_deref().unwrap_or("auto");
-            let (translated, prov, cached) = self
-                .translate_with(tr, &seg.text, src, &target_lang)
-                .await?;
-            if cached {
-                cache_hits = 1;
+            match self.translate_with(tr, &seg.text, src, &target_lang).await {
+                Ok((translated, prov, cached)) => {
+                    if cached {
+                        cache_hits = 1;
+                    }
+                    (Some(translated), Some(prov))
+                }
+                Err(e) => {
+                    self.emit(PipelineEvent::Warning {
+                        message: format!("Translation unavailable: {e}"),
+                    });
+                    (None, None)
+                }
             }
-            (Some(translated), Some(prov))
         } else {
             (None, None)
         };
@@ -364,13 +479,20 @@ impl Pipeline {
         let mut cache_hits = 0usize;
         let (translation, translate_provider) = if let Some(tr) = translator {
             let src = detected_code.as_deref().unwrap_or(src_hint.as_str());
-            let (translated, prov, cached) = self
-                .translate_with(tr, &seg.text, src, &target_lang)
-                .await?;
-            if cached {
-                cache_hits = 1;
+            match self.translate_with(tr, &seg.text, src, &target_lang).await {
+                Ok((translated, prov, cached)) => {
+                    if cached {
+                        cache_hits = 1;
+                    }
+                    (Some(translated), Some(prov))
+                }
+                Err(e) => {
+                    self.emit(PipelineEvent::Warning {
+                        message: format!("Translation unavailable: {e}"),
+                    });
+                    (None, None)
+                }
             }
-            (Some(translated), Some(prov))
         } else {
             (None, None)
         };

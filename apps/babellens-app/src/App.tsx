@@ -46,6 +46,8 @@ declare global {
     BabelAndroid?: {
       hasAudioPermission?: () => boolean;
       requestAudioPermission?: () => void;
+      startNativeSpeech?: (langTag: string, mode: string) => string;
+      stopNativeSpeech?: () => void;
       startMicCapture?: (mode: string) => string;
       stopMicCapture?: () => void;
       captureScreenOnce?: (script: string) => void;
@@ -56,6 +58,7 @@ declare global {
     };
     __BABEL_ANDROID_PCM__?: (b64: string) => void;
     __BABEL_ANDROID_MIC_STATE__?: (state: string, mode: string) => void;
+    __BABEL_ANDROID_TRANSCRIPT__?: (text: string, mode: string) => void;
     __BABEL_ANDROID_OCR__?: (json: string, width: number, height: number) => void;
     __BABEL_ANDROID_OCR_ERR__?: (err: string) => void;
   }
@@ -333,7 +336,14 @@ export default function App() {
       invoke("push_mobile_audio_pcm", { pcmB64: b64 }).catch(() => {});
     };
     window.__BABEL_ANDROID_MIC_STATE__ = (micState: string, mode: string) => {
-      if (micState === "started") {
+      if (micState === "started_native") {
+        setStatus((prev) => ({
+          ...prev,
+          audio_running: true,
+          conversation_running: mode === "conversation",
+        }));
+        notify("info", "Android speech recognition active");
+      } else if (micState === "started") {
         const cmd = mode === "conversation" ? "start_conversation" : "start_audio";
         invoke(cmd).catch((e) => notify("err", String(e)));
       } else if (micState === "denied") {
@@ -341,6 +351,19 @@ export default function App() {
       } else {
         notify("err", "Could not initialize Android microphone.");
       }
+    };
+    window.__BABEL_ANDROID_TRANSCRIPT__ = (text: string, mode: string) => {
+      invoke<FeedItem | null>("submit_mobile_transcript", {
+        text,
+        conversationMode: mode === "conversation",
+      })
+        .then((item) => {
+          if (item && item.modality === "speech" && window.BabelAndroid?.hasOverlayPermission?.()) {
+            const sub = item.translation || item.transcript;
+            if (sub) window.BabelAndroid.showOverlaySubtitle?.(sub);
+          }
+        })
+        .catch((e) => notify("err", String(e)));
     };
 
     window.__BABEL_ANDROID_OCR__ = (json: string, width: number, height: number) => {
@@ -367,6 +390,7 @@ export default function App() {
       unlistenHotkeys.then((f) => f());
       delete window.__BABEL_ANDROID_PCM__;
       delete window.__BABEL_ANDROID_MIC_STATE__;
+      delete window.__BABEL_ANDROID_TRANSCRIPT__;
       delete window.__BABEL_ANDROID_OCR__;
       delete window.__BABEL_ANDROID_OCR_ERR__;
     };
@@ -449,8 +473,24 @@ export default function App() {
     if (!IS_TAURI) return;
     try {
       if (status.conversation_running) {
+        window.BabelAndroid?.stopNativeSpeech?.();
         window.BabelAndroid?.stopMicCapture?.();
         await invoke("stop_conversation");
+        setStatus((prev) => ({ ...prev, audio_running: false, conversation_running: false }));
+      } else if (
+        status.platform === "android" &&
+        cfg?.stt.backend === "android_native_speech" &&
+        window.BabelAndroid?.startNativeSpeech
+      ) {
+        const res = window.BabelAndroid.startNativeSpeech("auto", "conversation");
+        if (res === "permission_requested") {
+          notify("info", "Please allow Microphone permission on your device…");
+        } else if (res === "started") {
+          setStatus((prev) => ({ ...prev, audio_running: true, conversation_running: true }));
+          notify("info", "Conversation listening started");
+        } else {
+          notify("err", "Android SpeechRecognizer unavailable on this device.");
+        }
       } else if (status.platform === "android" && window.BabelAndroid?.startMicCapture) {
         const res = window.BabelAndroid.startMicCapture("conversation");
         if (res === "permission_requested") {
@@ -472,8 +512,27 @@ export default function App() {
     if (!IS_TAURI) return;
     try {
       if (status.audio_running && !status.conversation_running) {
+        window.BabelAndroid?.stopNativeSpeech?.();
         window.BabelAndroid?.stopMicCapture?.();
         await invoke("stop_audio");
+        setStatus((prev) => ({ ...prev, audio_running: false, conversation_running: false }));
+      } else if (
+        status.platform === "android" &&
+        cfg?.stt.backend === "android_native_speech" &&
+        window.BabelAndroid?.startNativeSpeech
+      ) {
+        const res = window.BabelAndroid.startNativeSpeech(
+          cfg?.source_language ?? "auto",
+          "listen"
+        );
+        if (res === "permission_requested") {
+          notify("info", "Please allow Microphone permission on your device…");
+        } else if (res === "started") {
+          setStatus((prev) => ({ ...prev, audio_running: true, conversation_running: false }));
+          notify("info", "Microphone listening started");
+        } else {
+          notify("err", "Android SpeechRecognizer unavailable on this device.");
+        }
       } else if (status.platform === "android" && window.BabelAndroid?.startMicCapture) {
         const res = window.BabelAndroid.startMicCapture("listen");
         if (res === "permission_requested") {
@@ -786,20 +845,25 @@ export default function App() {
               {cfg.window.hide_from_capture ? "Hidden" : "Stealth"}
             </button>
             <button
-              onClick={() =>
+              onClick={() => {
+                const isGlass = cfg.window.always_on_top && cfg.window.opacity < 0.95;
                 updateConfig({
                   ...cfg,
-                  window: { ...cfg.window, always_on_top: !cfg.window.always_on_top },
-                })
-              }
+                  window: {
+                    ...cfg.window,
+                    always_on_top: !isGlass,
+                    opacity: isGlass ? 1.0 : 0.72,
+                  },
+                });
+              }}
               className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer active:scale-[0.98] ${
-                cfg.window.always_on_top
+                cfg.window.always_on_top && cfg.window.opacity < 0.95
                   ? "bg-[#D95D39]/20 text-[#F28C6E]"
                   : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
               }`}
-              title="Pin BabelLens always on top"
+              title="See-through BabelLens window floating above other apps (72% opacity + Always on Top)"
             >
-              {cfg.window.always_on_top ? "Pinned" : "Pin"}
+              {cfg.window.always_on_top && cfg.window.opacity < 0.95 ? "Glass On" : "Glass"}
             </button>
           </div>
           <div className="flex items-center gap-1.5">
@@ -1516,8 +1580,16 @@ export default function App() {
                         }
                         className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0] focus:outline-none"
                       >
-                        <option value="local_qwen3_asr">Local · Qwen3-ASR</option>
-                        <option value="local_whisper">Local · Whisper</option>
+                        {isAndroid ? (
+                          <option value="android_native_speech">
+                            Native Android Speech (0 MB · Built-in)
+                          </option>
+                        ) : (
+                          <>
+                            <option value="local_qwen3_asr">Local · Qwen3-ASR</option>
+                            <option value="local_whisper">Local · Whisper</option>
+                          </>
+                        )}
                         <option value="open_ai">OpenAI</option>
                         <option value="groq">Groq</option>
                         <option value="gemini">Google Gemini</option>

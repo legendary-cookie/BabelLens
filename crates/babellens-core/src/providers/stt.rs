@@ -344,6 +344,9 @@ pub fn build_stt_provider(cfg: &AppConfig) -> Result<Box<dyn SttProvider>> {
                 dir,
             )?))
         }
+        SttBackendKind::AndroidNativeSpeech => Err(BabelError::FeatureDisabled(
+            "Android Native Speech runs directly via Android SpeechRecognizer".into(),
+        )),
         SttBackendKind::OpenAi => Ok(Box::new(OpenAiCompatStt::new(
             format!("openai:{}", cfg.stt.openai.model),
             cfg.stt.openai.clone(),

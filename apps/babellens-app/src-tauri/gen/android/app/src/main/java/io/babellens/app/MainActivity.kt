@@ -21,6 +21,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.webkit.JavascriptInterface
@@ -41,12 +44,21 @@ class MainActivity : TauriActivity() {
     }
 
     private var hostWebView: WebView? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var recording = false
     private var captureThread: Thread? = null
     private var pendingStartMode: String? = null
+    private var pendingNativeSpeech = false
+    private var pendingSpeechLang = "auto"
     private var pendingOcrScript: String = "latin"
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    @Volatile
+    private var nativeSpeechActive = false
+    private var nativeSpeechMode = "listen"
+    private var nativeSpeechLang = "auto"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -61,6 +73,7 @@ class MainActivity : TauriActivity() {
 
     override fun onDestroy() {
         stopMicInternal()
+        stopNativeSpeechInternal()
         super.onDestroy()
     }
 
@@ -72,12 +85,20 @@ class MainActivity : TauriActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_RECORD_AUDIO) {
             val mode = pendingStartMode
+            val useNative = pendingNativeSpeech
+            val lang = pendingSpeechLang
             pendingStartMode = null
+            pendingNativeSpeech = false
             val granted = grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             if (granted && mode != null) {
-                val ok = startMicInternal(mode)
-                notifyJsMicState(if (ok) "started" else "error", mode)
+                if (useNative) {
+                    val ok = startNativeSpeechInternal(lang, mode)
+                    notifyJsMicState(if (ok) "started_native" else "error", mode)
+                } else {
+                    val ok = startMicInternal(mode)
+                    notifyJsMicState(if (ok) "started" else "error", mode)
+                }
             } else if (mode != null) {
                 notifyJsMicState("denied", mode)
             }
@@ -92,14 +113,13 @@ class MainActivity : TauriActivity() {
                 notifyJsOcrError("Screen capture permission denied")
                 return
             }
-            // Android 14+ requires the mediaProjection foreground service to be active first.
             val svcIntent = Intent(this, BabelCaptureService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(svcIntent)
             } else {
                 startService(svcIntent)
             }
-            Handler(Looper.getMainLooper()).postDelayed({
+            mainHandler.postDelayed({
                 captureOneFrameWithProjection(resultCode, data, pendingOcrScript)
             }, 250)
         }
@@ -136,7 +156,7 @@ class MainActivity : TauriActivity() {
             null
         )
 
-        Handler(Looper.getMainLooper()).postDelayed({
+        mainHandler.postDelayed({
             try {
                 val image = reader.acquireLatestImage()
                 if (image == null) {
@@ -198,6 +218,17 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun notifyJsTranscript(text: String, mode: String) {
+        val wv = hostWebView ?: return
+        val escaped = JSONObject.quote(text)
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__BABEL_ANDROID_TRANSCRIPT__ && window.__BABEL_ANDROID_TRANSCRIPT__($escaped,'$mode');",
+                null
+            )
+        }
+    }
+
     private fun notifyJsOcrResult(json: String, width: Int, height: Int) {
         val wv = hostWebView ?: return
         val escaped = JSONObject.quote(json)
@@ -217,6 +248,75 @@ class MainActivity : TauriActivity() {
                 "window.__BABEL_ANDROID_OCR_ERR__ && window.__BABEL_ANDROID_OCR_ERR__($escaped);",
                 null
             )
+        }
+    }
+
+    private fun startNativeSpeechInternal(langTag: String, mode: String): Boolean {
+        if (!hasRecordAudioPermission()) return false
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return false
+        nativeSpeechActive = true
+        nativeSpeechMode = mode
+        nativeSpeechLang = langTag
+        mainHandler.post { launchSpeechRecognizerCycle() }
+        return true
+    }
+
+    private fun launchSpeechRecognizerCycle() {
+        if (!nativeSpeechActive) return
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Throwable) {}
+        val sr = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer = sr
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                if (nativeSpeechActive) {
+                    mainHandler.postDelayed({ launchSpeechRecognizerCycle() }, 350)
+                }
+            }
+            override fun onResults(results: Bundle?) {
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val best = matches?.firstOrNull()?.trim().orEmpty()
+                if (best.isNotEmpty()) {
+                    notifyJsTranscript(best, nativeSpeechMode)
+                }
+                if (nativeSpeechActive) {
+                    mainHandler.postDelayed({ launchSpeechRecognizerCycle() }, 180)
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            if (nativeSpeechLang.isNotBlank() && nativeSpeechLang != "auto") {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, nativeSpeechLang)
+            }
+        }
+        try {
+            sr.startListening(intent)
+        } catch (_: Throwable) {
+            if (nativeSpeechActive) {
+                mainHandler.postDelayed({ launchSpeechRecognizerCycle() }, 600)
+            }
+        }
+    }
+
+    private fun stopNativeSpeechInternal() {
+        nativeSpeechActive = false
+        mainHandler.post {
+            try {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.destroy()
+            } catch (_: Throwable) {}
+            speechRecognizer = null
         }
     }
 
@@ -319,9 +419,33 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun startNativeSpeech(langTag: String, mode: String): String {
+            if (!hasRecordAudioPermission()) {
+                pendingStartMode = mode
+                pendingNativeSpeech = true
+                pendingSpeechLang = langTag
+                runOnUiThread {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQ_RECORD_AUDIO
+                    )
+                }
+                return "permission_requested"
+            }
+            return if (startNativeSpeechInternal(langTag, mode)) "started" else "error"
+        }
+
+        @JavascriptInterface
+        fun stopNativeSpeech() {
+            stopNativeSpeechInternal()
+        }
+
+        @JavascriptInterface
         fun startMicCapture(mode: String): String {
             if (!hasRecordAudioPermission()) {
                 pendingStartMode = mode
+                pendingNativeSpeech = false
                 runOnUiThread {
                     ActivityCompat.requestPermissions(
                         this@MainActivity,
