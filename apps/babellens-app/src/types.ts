@@ -156,6 +156,10 @@ export interface AppConfig {
     opacity: number;
     close_to_tray: boolean;
   };
+  tts: {
+    enabled: boolean;
+    rate: number;
+  };
   hotkeys: {
     snip_translate: string;
     toggle_live_vision: string;

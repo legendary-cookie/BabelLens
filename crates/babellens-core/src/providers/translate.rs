@@ -102,11 +102,18 @@ impl TranslateProvider for OpenAiCompatTranslator {
             _ => format!("Translate to {target_lang}:\n{trimmed}"),
         };
 
+        let is_qwen3 = self.cfg.model.to_lowercase().contains("qwen3");
+        let sys_prompt = if is_qwen3 && !self.system_prompt.contains("/no_think") {
+            format!("{} /no_think", self.system_prompt)
+        } else {
+            self.system_prompt.clone()
+        };
+
         let payload = serde_json::json!({
             "model": self.cfg.model,
             "temperature": 0.1,
             "messages": [
-                { "role": "system", "content": self.system_prompt },
+                { "role": "system", "content": sys_prompt },
                 { "role": "user", "content": user_msg }
             ]
         });
@@ -172,11 +179,18 @@ impl TranslateProvider for OpenAiCompatTranslator {
             texts.len()
         );
 
+        let is_qwen3 = self.cfg.model.to_lowercase().contains("qwen3");
+        let sys_prompt = if is_qwen3 && !self.system_prompt.contains("/no_think") {
+            format!("{} /no_think", self.system_prompt)
+        } else {
+            self.system_prompt.clone()
+        };
+
         let payload = serde_json::json!({
             "model": self.cfg.model,
             "temperature": 0.1,
             "messages": [
-                { "role": "system", "content": self.system_prompt },
+                { "role": "system", "content": sys_prompt },
                 { "role": "user", "content": user_msg }
             ]
         });

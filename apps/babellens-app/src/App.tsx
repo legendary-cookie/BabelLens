@@ -15,7 +15,10 @@ import {
   MagnifyingGlass,
   PaperPlaneRight,
   Play,
+  SidebarSimple,
   SlidersHorizontal,
+  SpeakerHigh,
+  SplitVertical,
   Stop,
   Trash,
 } from "@phosphor-icons/react";
@@ -46,6 +49,9 @@ declare global {
     BabelAndroid?: {
       hasAudioPermission?: () => boolean;
       requestAudioPermission?: () => void;
+      openAppSettings?: () => void;
+      speak?: (text: string, langCode: string, rate: number) => void;
+      stopSpeaking?: () => void;
       startNativeSpeech?: (langTag: string, mode: string) => string;
       stopNativeSpeech?: () => void;
       startMicCapture?: (mode: string) => string;
@@ -132,6 +138,10 @@ const PREVIEW_CONFIG: AppConfig = {
     opacity: 1.0,
     close_to_tray: true,
   },
+  tts: {
+    enabled: false,
+    rate: 1.0,
+  },
   hotkeys: {
     snip_translate: "Ctrl+Shift+T",
     toggle_live_vision: "Ctrl+Shift+V",
@@ -195,8 +205,35 @@ export default function App() {
   });
   const [convSpeaker, setConvSpeaker] = useState<SpeakerRole>("person1");
   const [convDraft, setConvDraft] = useState("");
+  const [faceToFace, setFaceToFace] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [androidMicOk, setAndroidMicOk] = useState(true);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+
+  const speakText = useCallback(
+    (text: string, langCode: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const rate = cfg?.tts?.rate ?? 1.0;
+      if (window.BabelAndroid?.speak) {
+        window.BabelAndroid.speak(clean, langCode || "en", rate);
+        return;
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(clean);
+          if (langCode && langCode !== "auto") u.lang = langCode;
+          u.rate = rate;
+          window.speechSynthesis.speak(u);
+        } catch {
+          // ignore speech synthesis errors
+        }
+      }
+    },
+    [cfg?.tts?.rate]
+  );
 
   const notify = useCallback((kind: "info" | "err", text: string) => {
     setNotice({ kind, text });
@@ -302,6 +339,29 @@ export default function App() {
       const p = event.payload;
       if (p.type === "feed_item") {
         setFeed((prev) => [p.item, ...prev].slice(0, 250));
+        if (p.item.modality === "speech" && p.item.translation) {
+          setCfg((cur) => {
+            if (cur?.tts?.enabled && p.item.modality === "speech" && p.item.translation) {
+              const txt = p.item.translation;
+              const lang = p.item.target_language;
+              const rate = cur.tts.rate ?? 1.0;
+              if (window.BabelAndroid?.speak) {
+                window.BabelAndroid.speak(txt, lang || "en", rate);
+              } else if ("speechSynthesis" in window) {
+                try {
+                  window.speechSynthesis.cancel();
+                  const u = new SpeechSynthesisUtterance(txt);
+                  if (lang && lang !== "auto") u.lang = lang;
+                  u.rate = rate;
+                  window.speechSynthesis.speak(u);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            return cur;
+          });
+        }
       } else if (p.type === "audio_level") {
         const pct = Math.min(100, Math.round(p.rms * 420));
         setAudioLevels((prev) => ({
@@ -335,8 +395,13 @@ export default function App() {
     window.__BABEL_ANDROID_PCM__ = (b64: string) => {
       invoke("push_mobile_audio_pcm", { pcmB64: b64 }).catch(() => {});
     };
+    if (window.BabelAndroid?.hasAudioPermission) {
+      setAndroidMicOk(Boolean(window.BabelAndroid.hasAudioPermission()));
+    }
+
     window.__BABEL_ANDROID_MIC_STATE__ = (micState: string, mode: string) => {
       if (micState === "started_native") {
+        setAndroidMicOk(true);
         setStatus((prev) => ({
           ...prev,
           audio_running: true,
@@ -344,10 +409,12 @@ export default function App() {
         }));
         notify("info", "Android speech recognition active");
       } else if (micState === "started") {
+        setAndroidMicOk(true);
         const cmd = mode === "conversation" ? "start_conversation" : "start_audio";
         invoke(cmd).catch((e) => notify("err", String(e)));
       } else if (micState === "denied") {
-        notify("err", "Microphone permission denied. Allow mic access in Android Settings.");
+        setAndroidMicOk(false);
+        notify("err", "Microphone permission needed — tap 'Allow Microphone' or 'App Settings'.");
       } else {
         notify("err", "Could not initialize Android microphone.");
       }
@@ -484,10 +551,14 @@ export default function App() {
       ) {
         const res = window.BabelAndroid.startNativeSpeech("auto", "conversation");
         if (res === "permission_requested") {
-          notify("info", "Please allow Microphone permission on your device…");
+          notify("info", "Please tap Allow on the Microphone popup…");
         } else if (res === "started") {
+          setAndroidMicOk(true);
           setStatus((prev) => ({ ...prev, audio_running: true, conversation_running: true }));
           notify("info", "Conversation listening started");
+        } else if (res === "fallback_pcm") {
+          setAndroidMicOk(true);
+          await invoke("start_conversation");
         } else {
           notify("err", "Android SpeechRecognizer unavailable on this device.");
         }
@@ -526,10 +597,14 @@ export default function App() {
           "listen"
         );
         if (res === "permission_requested") {
-          notify("info", "Please allow Microphone permission on your device…");
+          notify("info", "Please tap Allow on the Microphone popup…");
         } else if (res === "started") {
+          setAndroidMicOk(true);
           setStatus((prev) => ({ ...prev, audio_running: true, conversation_running: false }));
           notify("info", "Microphone listening started");
+        } else if (res === "fallback_pcm") {
+          setAndroidMicOk(true);
+          await invoke("start_audio");
         } else {
           notify("err", "Android SpeechRecognizer unavailable on this device.");
         }
@@ -772,19 +847,38 @@ export default function App() {
         </span>
       </div>
 
-      {/* Slim Arc / Linear Left Rail (Desktop) */}
-      <aside className="hidden md:flex w-[208px] shrink-0 bg-[#0F0F11] flex-col justify-between py-5 px-3">
-        <div className="space-y-6">
-          {/* Ziggurat Brand Mark */}
-          <div className="flex items-center gap-3 px-2.5">
-            <ZigguratMark />
-            <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
-              BabelLens
-            </span>
+      {/* Slim Arc / Linear Left Rail (Desktop, collapsible) */}
+      <aside
+        className={`hidden md:flex shrink-0 bg-[#0F0F11] flex-col justify-between py-5 transition-all duration-150 ${
+          sidebarCollapsed ? "w-[60px] px-2 items-center" : "w-[208px] px-3"
+        }`}
+      >
+        <div className="space-y-6 w-full">
+          {/* Ziggurat Brand Mark + Collapse Toggle */}
+          <div
+            className={`flex items-center ${
+              sidebarCollapsed ? "flex-col gap-3" : "justify-between px-2.5"
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <ZigguratMark />
+              {!sidebarCollapsed && (
+                <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
+                  BabelLens
+                </span>
+              )}
+            </div>
+            <button
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              className="p-1 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] hover:bg-white/[0.05] transition cursor-pointer"
+              title={sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar"}
+            >
+              <SidebarSimple size={15} />
+            </button>
           </div>
 
           {/* 4 Clear Destinations */}
-          <nav className="space-y-0.5">
+          <nav className="space-y-0.5 w-full">
             {(
               [
                 { id: "listen", label: "Listen", icon: Headphones },
@@ -798,7 +892,10 @@ export default function App() {
                 <button
                   key={id}
                   onClick={() => setView(id)}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition cursor-pointer ${
+                  title={label}
+                  className={`w-full flex items-center rounded-lg text-[13px] transition cursor-pointer ${
+                    sidebarCollapsed ? "justify-center py-2.5 px-0" : "gap-2.5 px-2.5 py-2"
+                  } ${
                     active
                       ? "bg-[#1A1A1E] text-[#F4F3F0] font-medium"
                       : "text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03]"
@@ -809,7 +906,7 @@ export default function App() {
                     weight={active ? "fill" : "regular"}
                     className={active ? "text-[#D95D39]" : "text-[#6E6E75]"}
                   />
-                  {label}
+                  {!sidebarCollapsed && label}
                 </button>
               );
             })}
@@ -817,6 +914,47 @@ export default function App() {
         </div>
 
         {/* Quiet Bottom Utility Strip */}
+        {sidebarCollapsed ? (
+          <div className="flex flex-col items-center gap-1.5 pt-4 border-t border-white/[0.06] w-full">
+            <button
+              onClick={() =>
+                updateConfig({
+                  ...cfg,
+                  window: { ...cfg.window, hide_from_capture: !cfg.window.hide_from_capture },
+                })
+              }
+              className={`w-9 h-8 rounded-md flex items-center justify-center transition cursor-pointer ${
+                cfg.window.hide_from_capture
+                  ? "bg-[#D95D39]/20 text-[#F28C6E]"
+                  : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
+              }`}
+              title="Toggle Stealth (Hide from OBS, Zoom, Meet, VooV)"
+            >
+              {cfg.window.hide_from_capture ? <EyeSlash size={15} /> : <Eye size={15} />}
+            </button>
+            <button
+              onClick={() => {
+                const isGlass = cfg.window.always_on_top && cfg.window.opacity < 0.95;
+                updateConfig({
+                  ...cfg,
+                  window: {
+                    ...cfg.window,
+                    always_on_top: !isGlass,
+                    opacity: isGlass ? 1.0 : 0.72,
+                  },
+                });
+              }}
+              className={`w-9 h-8 rounded-md text-[10px] font-mono-num font-medium flex items-center justify-center transition cursor-pointer ${
+                cfg.window.always_on_top && cfg.window.opacity < 0.95
+                  ? "bg-[#D95D39]/20 text-[#F28C6E]"
+                  : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
+              }`}
+              title="Toggle See-Through Glass + Always on Top"
+            >
+              {Math.round(cfg.window.opacity * 100)}%
+            </button>
+          </div>
+        ) : (
         <div className="px-2.5 space-y-2.5 pt-4 border-t border-white/[0.06]">
           <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
             <span>Target</span>
@@ -861,11 +999,32 @@ export default function App() {
                   ? "bg-[#D95D39]/20 text-[#F28C6E]"
                   : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
               }`}
-              title="See-through BabelLens window floating above other apps (72% opacity + Always on Top)"
+              title="See-through BabelLens window floating above other apps (configurable opacity + Always on Top)"
             >
               {cfg.window.always_on_top && cfg.window.opacity < 0.95 ? "Glass On" : "Glass"}
             </button>
           </div>
+          {cfg.window.always_on_top && cfg.window.opacity < 0.95 && (
+            <div className="flex items-center gap-2 pt-0.5">
+              <input
+                type="range"
+                min={30}
+                max={95}
+                value={Math.round(cfg.window.opacity * 100)}
+                onChange={(e) =>
+                  updateConfig({
+                    ...cfg,
+                    window: { ...cfg.window, opacity: Number(e.target.value) / 100 },
+                  })
+                }
+                className="flex-1 h-1 accent-[#D95D39]"
+                title="Adjust Glass opacity"
+              />
+              <span className="text-[10px] font-mono-num text-[#8B8B90] w-7 text-right">
+                {Math.round(cfg.window.opacity * 100)}%
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-1.5">
             <button
               onClick={handleCaptureOnce}
@@ -887,6 +1046,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        )}
       </aside>
 
       {/* Main Stage */}
@@ -1002,6 +1162,26 @@ export default function App() {
               </div>
             </header>
 
+            {isAndroid && !androidMicOk && (
+              <div className="px-4 py-2.5 bg-[#2A1412]/80 border-b border-[#5B211C] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#FCA5A5]">Microphone permission is required to listen.</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => window.BabelAndroid?.requestAudioPermission?.()}
+                    className="px-2.5 py-1 rounded-md bg-[#D95D39] text-white font-medium cursor-pointer"
+                  >
+                    Allow Mic
+                  </button>
+                  <button
+                    onClick={() => window.BabelAndroid?.openAppSettings?.()}
+                    className="px-2.5 py-1 rounded-md bg-[#18181C] text-[#E4E3DF] font-medium cursor-pointer"
+                  >
+                    App Settings
+                  </button>
+                </div>
+              </div>
+            )}
+
             {isListenActive && (
               <div className="h-[2px] w-full bg-white/[0.04]">
                 <div
@@ -1011,7 +1191,7 @@ export default function App() {
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto px-8 py-8 select-text">
+            <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 md:py-8 select-text">
               <div className="max-w-2xl mx-auto h-full flex flex-col">
                 {speechFeed.length === 0 ? (
                   <div className="my-auto flex flex-col items-center text-center py-16">
@@ -1041,9 +1221,21 @@ export default function App() {
                             <span>{item.latency.total_ms}ms</span>
                             <button
                               onClick={() =>
+                                speakText(
+                                  item.translation || item.transcript,
+                                  item.translation ? item.target_language : "auto"
+                                )
+                              }
+                              className="opacity-60 sm:opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
+                              title="Speak out loud (TTS)"
+                            >
+                              <SpeakerHigh size={13} />
+                            </button>
+                            <button
+                              onClick={() =>
                                 copyText(item.id, item.translation || item.transcript)
                               }
-                              className="opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
+                              className="opacity-60 sm:opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
                               title="Copy"
                             >
                               {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
@@ -1101,39 +1293,54 @@ export default function App() {
                 />
               </div>
 
-              <div className="flex items-center gap-3">
-                <div className="flex items-center bg-[#141417] rounded-lg p-0.5 text-[11px]">
-                  <button
-                    onClick={() =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, dual_channel_windows: true },
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                      cfg.conversation.dual_channel_windows
-                        ? "bg-[#222228] text-[#F4F3F0]"
-                        : "text-[#6E6E75] hover:text-[#B4B4BA]"
-                    }`}
-                  >
-                    Call (Mic + App)
-                  </button>
-                  <button
-                    onClick={() =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, dual_channel_windows: false },
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                      !cfg.conversation.dual_channel_windows
-                        ? "bg-[#222228] text-[#F4F3F0]"
-                        : "text-[#6E6E75] hover:text-[#B4B4BA]"
-                    }`}
-                  >
-                    In-Person (1 Mic)
-                  </button>
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setFaceToFace((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                    faceToFace
+                      ? "bg-[#D95D39]/20 text-[#F28C6E]"
+                      : "bg-[#141417] text-[#9E9EA6] hover:text-[#F4F3F0]"
+                  }`}
+                  title="Face-to-Face split view (flips top side 180° in portrait or side-by-side in landscape)"
+                >
+                  <SplitVertical size={14} />
+                  {faceToFace ? "Exit Split" : "Face-to-Face"}
+                </button>
+
+                {!isAndroid && (
+                  <div className="flex items-center bg-[#141417] rounded-lg p-0.5 text-[11px]">
+                    <button
+                      onClick={() =>
+                        updateConfig({
+                          ...cfg,
+                          conversation: { ...cfg.conversation, dual_channel_windows: true },
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                        cfg.conversation.dual_channel_windows
+                          ? "bg-[#222228] text-[#F4F3F0]"
+                          : "text-[#6E6E75] hover:text-[#B4B4BA]"
+                      }`}
+                    >
+                      Call (Mic + App)
+                    </button>
+                    <button
+                      onClick={() =>
+                        updateConfig({
+                          ...cfg,
+                          conversation: { ...cfg.conversation, dual_channel_windows: false },
+                        })
+                      }
+                      className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                        !cfg.conversation.dual_channel_windows
+                          ? "bg-[#222228] text-[#F4F3F0]"
+                          : "text-[#6E6E75] hover:text-[#B4B4BA]"
+                      }`}
+                    >
+                      In-Person (1 Mic)
+                    </button>
+                  </div>
+                )}
 
                 <button
                   onClick={toggleConversation}
@@ -1226,7 +1433,112 @@ export default function App() {
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto px-8 py-8 select-text">
+            {faceToFace ? (
+              <div className="flex-1 flex flex-col landscape:flex-row md:flex-row min-h-0 divide-y landscape:divide-y-0 landscape:divide-x md:divide-y-0 md:divide-x divide-white/[0.08] select-text">
+                {(() => {
+                  const latestForP2 = speechFeed.find((t) => t.speaker === "person1");
+                  const latestForP1 = speechFeed.find((t) => t.speaker === "person2");
+                  return (
+                    <>
+                      <div className="flex-1 flex flex-col justify-between p-5 bg-[#0D0D0F] rotate-180 landscape:rotate-0 md:rotate-0 min-h-0 overflow-y-auto">
+                        <div className="flex items-center justify-between text-xs text-[#8B8B90]">
+                          <span className="font-medium text-[#F4F3F0]">
+                            {cfg.conversation.person2_name} ·{" "}
+                            <span className="text-[#D95D39] uppercase">
+                              {cfg.conversation.person2_language}
+                            </span>
+                          </span>
+                          {latestForP2 && (
+                            <button
+                              onClick={() =>
+                                speakText(
+                                  latestForP2.translation || latestForP2.transcript,
+                                  cfg.conversation.person2_language
+                                )
+                              }
+                              className="p-1.5 rounded-md bg-[#18181C] text-[#E4E3DF] cursor-pointer"
+                              title="Speak out loud"
+                            >
+                              <SpeakerHigh size={14} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="my-auto py-4 text-center space-y-2">
+                          <p className="text-xl sm:text-2xl font-medium text-[#F4F3F0] leading-snug">
+                            {latestForP2
+                              ? latestForP2.translation || latestForP2.transcript
+                              : "Waiting for Person 1…"}
+                          </p>
+                          {latestForP2?.translation && (
+                            <p className="text-xs text-[#6E6E75]">{latestForP2.transcript}</p>
+                          )}
+                        </div>
+                        <div className="flex justify-center">
+                          <button
+                            onClick={toggleConversation}
+                            className={`px-5 py-2 rounded-full text-xs font-medium cursor-pointer ${
+                              status.conversation_running
+                                ? "bg-[#222228] text-[#F4F3F0]"
+                                : "bg-[#D95D39] text-white"
+                            }`}
+                          >
+                            {status.conversation_running ? "Listening (Auto) · Tap to Stop" : "Tap to Speak"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 flex flex-col justify-between p-5 bg-[#0A0A0B] min-h-0 overflow-y-auto">
+                        <div className="flex items-center justify-between text-xs text-[#8B8B90]">
+                          <span className="font-medium text-[#F4F3F0]">
+                            {cfg.conversation.person1_name} ·{" "}
+                            <span className="text-[#D95D39] uppercase">
+                              {cfg.conversation.person1_language}
+                            </span>
+                          </span>
+                          {latestForP1 && (
+                            <button
+                              onClick={() =>
+                                speakText(
+                                  latestForP1.translation || latestForP1.transcript,
+                                  cfg.conversation.person1_language
+                                )
+                              }
+                              className="p-1.5 rounded-md bg-[#18181C] text-[#E4E3DF] cursor-pointer"
+                              title="Speak out loud"
+                            >
+                              <SpeakerHigh size={14} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="my-auto py-4 text-center space-y-2">
+                          <p className="text-xl sm:text-2xl font-medium text-[#F4F3F0] leading-snug">
+                            {latestForP1
+                              ? latestForP1.translation || latestForP1.transcript
+                              : "Waiting for Person 2…"}
+                          </p>
+                          {latestForP1?.translation && (
+                            <p className="text-xs text-[#6E6E75]">{latestForP1.transcript}</p>
+                          )}
+                        </div>
+                        <div className="flex justify-center">
+                          <button
+                            onClick={toggleConversation}
+                            className={`px-5 py-2 rounded-full text-xs font-medium cursor-pointer ${
+                              status.conversation_running
+                                ? "bg-[#222228] text-[#F4F3F0]"
+                                : "bg-[#D95D39] text-white"
+                            }`}
+                          >
+                            {status.conversation_running ? "Listening (Auto) · Tap to Stop" : "Tap to Speak"}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            ) : (
+            <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 md:py-8 select-text">
               <div className="max-w-2xl mx-auto h-full flex flex-col">
                 {speechFeed.length === 0 ? (
                   <div className="my-auto flex flex-col items-center text-center py-16">
@@ -1294,8 +1606,10 @@ export default function App() {
                 )}
               </div>
             </div>
+            )}
 
-            <div className="shrink-0 px-8 pb-6 pt-2">
+            {!faceToFace && (
+            <div className="shrink-0 px-4 md:px-8 pb-4 md:pb-6 pt-2">
               <div className="max-w-2xl mx-auto bg-[#141417] border border-white/[0.08] focus-within:border-white/[0.18] rounded-xl px-2 py-1.5 flex items-center gap-2 transition">
                 <div className="flex items-center bg-[#0A0A0B] rounded-lg p-0.5 shrink-0">
                   <button
@@ -1341,6 +1655,7 @@ export default function App() {
                 </button>
               </div>
             </div>
+            )}
           </div>
         )}
 
@@ -2069,6 +2384,50 @@ export default function App() {
                         </label>
                       </div>
                     )}
+
+                    <div className="py-6 space-y-4">
+                      <label className="flex items-center justify-between gap-4 cursor-pointer">
+                        <div>
+                          <div className="text-sm font-medium text-[#F4F3F0]">
+                            Auto-Speak Translations (Optional TTS)
+                          </div>
+                          <div className="text-xs text-[#6E6E75] mt-0.5">
+                            Read translated speech aloud automatically using built-in OS voices (0 MB)
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={cfg.tts.enabled}
+                          onChange={(e) =>
+                            updateConfig({
+                              ...cfg,
+                              tts: { ...cfg.tts, enabled: e.target.checked },
+                            })
+                          }
+                          className="accent-[#D95D39]"
+                        />
+                      </label>
+                      {cfg.tts.enabled && (
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-xs text-[#8B8B90]">
+                            Speech Rate ({cfg.tts.rate.toFixed(1)}×)
+                          </span>
+                          <input
+                            type="range"
+                            min={70}
+                            max={150}
+                            value={Math.round(cfg.tts.rate * 100)}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                tts: { ...cfg.tts, rate: Number(e.target.value) / 100 },
+                              })
+                            }
+                            className="w-40 accent-[#D95D39]"
+                          />
+                        </div>
+                      )}
+                    </div>
 
                     <div className="py-6 flex items-center gap-4">
                       <button

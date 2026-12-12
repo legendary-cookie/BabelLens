@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub conversation: ConversationConfig,
     pub overlay: OverlayConfig,
     pub window: WindowConfig,
+    pub tts: TtsConfig,
     pub hotkeys: HotkeyConfig,
     pub models_dir: Option<PathBuf>,
 }
@@ -38,6 +39,7 @@ impl Default for AppConfig {
             conversation: ConversationConfig::default(),
             overlay: OverlayConfig::default(),
             window: WindowConfig::default(),
+            tts: TtsConfig::default(),
             hotkeys: HotkeyConfig::default(),
             models_dir: None,
         }
@@ -332,6 +334,24 @@ impl Default for WindowConfig {
             always_on_top: false,
             opacity: 1.0,
             close_to_tray: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TtsConfig {
+    /// Optional auto-speak for translated utterances (default: false).
+    pub enabled: bool,
+    /// Speech rate multiplier (0.7..=1.5).
+    pub rate: f32,
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rate: 1.0,
         }
     }
 }

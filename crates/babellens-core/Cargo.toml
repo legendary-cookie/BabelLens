@@ -28,6 +28,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+whatlang = "0.16"
 
 sherpa-onnx = { version = "1.12", optional = true }
 pure-onnx-ocr = { version = "0.3", optional = true }

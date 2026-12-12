@@ -282,6 +282,9 @@ impl SttProvider for LocalSherpaStt {
                 })?;
                 if guard.is_none() {
                     let mut cfg = OfflineRecognizerConfig::default();
+                    cfg.model_config.num_threads =
+                        crate::hardware::recommended_llm_threads() as i32;
+                    cfg.model_config.provider = Some("cpu".into());
                     cfg.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
                         conv_frontend: Some(dir.join("conv_frontend.onnx").to_string_lossy().into()),
                         encoder: Some(dir.join("encoder.int8.onnx").to_string_lossy().into()),
@@ -292,7 +295,10 @@ impl SttProvider for LocalSherpaStt {
                     let rec = OfflineRecognizer::create(&cfg).ok_or_else(|| {
                         BabelError::Provider {
                             provider: model_id.clone(),
-                            message: "failed to initialize sherpa-onnx Qwen3-ASR recognizer".into(),
+                            message: format!(
+                                "failed to initialize sherpa-onnx Qwen3-ASR recognizer from '{}'",
+                                dir.display()
+                            ),
                         }
                     })?;
                     *guard = Some(rec);

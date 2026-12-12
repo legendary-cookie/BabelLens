@@ -24,6 +24,7 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.webkit.JavascriptInterface
@@ -34,6 +35,7 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 
 class MainActivity : TauriActivity() {
 
@@ -60,9 +62,31 @@ class MainActivity : TauriActivity() {
     private var nativeSpeechMode = "listen"
     private var nativeSpeechLang = "auto"
 
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        // Proactively ask for Microphone permission on first launch so users never have to hunt for it.
+        if (!hasRecordAudioPermission()) {
+            mainHandler.postDelayed({
+                if (!hasRecordAudioPermission()) {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQ_RECORD_AUDIO
+                    )
+                }
+            }, 600)
+        }
+
+        // Initialize optional built-in Android TTS engine lazily.
+        tts = TextToSpeech(this) { status ->
+            ttsReady = (status == TextToSpeech.SUCCESS)
+        }
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -74,6 +98,11 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         stopMicInternal()
         stopNativeSpeechInternal()
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Throwable) {}
+        tts = null
         super.onDestroy()
     }
 
@@ -419,6 +448,39 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun openAppSettings() {
+            runOnUiThread {
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun speak(text: String, langCode: String, rate: Float) {
+            if (!ttsReady || text.isBlank()) return
+            runOnUiThread {
+                try {
+                    val engine = tts ?: return@runOnUiThread
+                    if (langCode.isNotBlank() && langCode != "auto") {
+                        engine.language = Locale.forLanguageTag(langCode)
+                    }
+                    engine.setSpeechRate(rate.coerceIn(0.6f, 1.6f))
+                    engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "babellens_tts")
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking() {
+            runOnUiThread {
+                try { tts?.stop() } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
         fun startNativeSpeech(langTag: String, mode: String): String {
             if (!hasRecordAudioPermission()) {
                 pendingStartMode = mode
@@ -432,6 +494,9 @@ class MainActivity : TauriActivity() {
                     )
                 }
                 return "permission_requested"
+            }
+            if (!SpeechRecognizer.isRecognitionAvailable(this@MainActivity)) {
+                return if (startMicInternal(mode)) "fallback_pcm" else "error"
             }
             return if (startNativeSpeechInternal(langTag, mode)) "started" else "error"
         }

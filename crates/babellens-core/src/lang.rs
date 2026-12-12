@@ -100,7 +100,15 @@ pub fn detect_language(text: &str) -> Option<DetectedLanguage> {
         return None;
     }
 
-    // Latin-script language heuristics via distinctive diacritics & high-frequency stopwords.
+    // Statistical 69-language trigram detector (`whatlang`) for accurate Latin-script Auto Detect.
+    if let Some(info) = whatlang::detect(trimmed)
+        && (info.is_reliable() || info.confidence() >= 0.45)
+    {
+        let (code, name) = whatlang_to_iso_and_name(info.lang());
+        return Some(DetectedLanguage { code, name });
+    }
+
+    // Fallback for very short 1-3 word Latin phrases via distinctive diacritics & stopwords.
     let lower = trimmed.to_lowercase();
     if lower.contains('¿') || lower.contains('¡') || lower.contains('ñ') {
         return Some(DetectedLanguage { code: "es", name: "Spanish" });
@@ -157,6 +165,50 @@ pub fn detect_language(text: &str) -> Option<DetectedLanguage> {
     }
 
     Some(DetectedLanguage { code: "en", name: "English" })
+}
+
+fn whatlang_to_iso_and_name(lang: whatlang::Lang) -> (&'static str, &'static str) {
+    use whatlang::Lang;
+    match lang {
+        Lang::Eng => ("en", "English"),
+        Lang::Spa => ("es", "Spanish"),
+        Lang::Fra => ("fr", "French"),
+        Lang::Deu => ("de", "German"),
+        Lang::Ita => ("it", "Italian"),
+        Lang::Por => ("pt", "Portuguese"),
+        Lang::Nld => ("nl", "Dutch"),
+        Lang::Pol => ("pl", "Polish"),
+        Lang::Tur => ("tr", "Turkish"),
+        Lang::Ind => ("id", "Indonesian"),
+        Lang::Vie => ("vi", "Vietnamese"),
+        Lang::Tgl => ("tl", "Filipino"),
+        Lang::Swe => ("sv", "Swedish"),
+        Lang::Nob => ("no", "Norwegian"),
+        Lang::Dan => ("da", "Danish"),
+        Lang::Fin => ("fi", "Finnish"),
+        Lang::Ces => ("cs", "Czech"),
+        Lang::Hun => ("hu", "Hungarian"),
+        Lang::Ron => ("ro", "Romanian"),
+        Lang::Slk => ("sk", "Slovak"),
+        Lang::Hrv => ("hr", "Croatian"),
+        Lang::Cat => ("ca", "Catalan"),
+        Lang::Rus => ("ru", "Russian"),
+        Lang::Ukr => ("uk", "Ukrainian"),
+        Lang::Jpn => ("ja", "Japanese"),
+        Lang::Cmn => ("zh", "Chinese"),
+        Lang::Kor => ("ko", "Korean"),
+        Lang::Ara => ("ar", "Arabic"),
+        Lang::Hin => ("hi", "Hindi"),
+        Lang::Tha => ("th", "Thai"),
+        Lang::Ell => ("el", "Greek"),
+        Lang::Heb => ("he", "Hebrew"),
+        Lang::Pes => ("fa", "Persian"),
+        Lang::Ben => ("bn", "Bengali"),
+        Lang::Tam => ("ta", "Tamil"),
+        Lang::Tel => ("te", "Telugu"),
+        Lang::Urd => ("ur", "Urdu"),
+        _ => ("en", "English"),
+    }
 }
 
 /// Normalize a language code or name (e.g. "Japanese", "ja-JP", "zh-Hans") to its short ISO code.
