@@ -30,7 +30,7 @@ function OverlayApp() {
 
   const mode = cfg?.overlay.mode ?? "both";
   const fontSize = cfg?.overlay.font_size_px ?? 18;
-  const opacity = cfg?.overlay.opacity ?? 0.88;
+  const opacity = cfg?.overlay.opacity ?? 0.9;
 
   const showBoxes = mode === "in_place_boxes" || mode === "both";
   const showSubtitle = mode === "subtitle_bar" || mode === "both";
@@ -50,9 +50,9 @@ function OverlayApp() {
                 minWidth: `${b.bounds.width * 100}%`,
                 minHeight: `${b.bounds.height * 100}%`,
                 fontSize: `${Math.max(12, fontSize - 3)}px`,
-                backgroundColor: `rgba(9, 9, 11, ${opacity})`,
+                backgroundColor: `rgba(10, 10, 11, ${opacity})`,
               }}
-              className="absolute px-2 py-0.5 rounded-md border border-indigo-400/40 text-zinc-50 font-medium leading-snug shadow-lg backdrop-blur-sm"
+              className="absolute px-2.5 py-1 rounded-md border-l-2 border-[#D95D39] text-[#F4F3F0] font-medium leading-snug backdrop-blur-md"
             >
               {text}
             </div>
@@ -60,13 +60,13 @@ function OverlayApp() {
         })}
 
       {showSubtitle && subtitle && (
-        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 max-w-[88%]">
+        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-[84%]">
           <div
             style={{
               fontSize: `${fontSize}px`,
-              backgroundColor: `rgba(9, 9, 11, ${opacity})`,
+              backgroundColor: `rgba(10, 10, 11, ${opacity})`,
             }}
-            className="px-5 py-2.5 rounded-xl border border-zinc-700/80 text-white font-medium text-center shadow-2xl backdrop-blur-md whitespace-pre-wrap"
+            className="px-6 py-3 rounded-xl border border-white/10 text-[#F4F3F0] font-medium tracking-tight text-center backdrop-blur-xl whitespace-pre-wrap"
           >
             {subtitle}
           </div>

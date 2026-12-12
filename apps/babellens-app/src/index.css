@@ -1,33 +1,52 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
 @layer base {
   :root {
     color-scheme: dark;
+    --bg-canvas: #0a0a0b;
+    --bg-rail: #0f0f11;
+    --bg-elevated: #161619;
+    --bg-hover: #1c1c20;
+    --hairline: rgba(255, 255, 255, 0.065);
+    --text-primary: #f4f3f0;
+    --text-secondary: #8b8b90;
+    --text-muted: #5c5c62;
+    --accent: #d95d39;
+    --accent-hover: #e56a46;
   }
 
   body {
-    background-color: #0d1117;
-    color: #e6edf3;
-    font-family: "Segoe UI Variable", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "ss01" on, "cv01" on;
   }
 
   .font-mono-num {
-    font-family: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-family: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
   }
 
+  select option {
+    background-color: #141417;
+    color: #f4f3f0;
+  }
+
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #232c3b;
+    background: rgba(255, 255, 255, 0.1);
     border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #334155;
+    background: rgba(255, 255, 255, 0.2);
   }
 }

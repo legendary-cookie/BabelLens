@@ -2,30 +2,25 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  ArrowLeftRight,
-  Camera,
+  Aperture,
+  ArrowClockwise,
+  ArrowsLeftRight,
+  ChatsCircle,
   Check,
   Copy,
-  Cpu,
-  Download,
+  DownloadSimple,
   Eye,
-  EyeOff,
-  Globe,
-  HardDrive,
-  Layers,
-  Mic,
-  MicOff,
-  Monitor,
+  EyeSlash,
+  MagnifyingGlass,
+  Microphone,
+  MicrophoneSlash,
+  PaperPlaneRight,
   Play,
-  RefreshCw,
-  Search,
-  Send,
-  Sliders,
-  Square,
-  Trash2,
-  User,
-  Users,
-} from "lucide-react";
+  SlidersHorizontal,
+  Stack,
+  Stop,
+  Trash,
+} from "@phosphor-icons/react";
 import type {
   AppConfig,
   DownloadProgress,
@@ -43,15 +38,15 @@ import type {
   WindowInfo,
 } from "./types";
 
-type MainView = "conversation" | "capture" | "settings";
-type SettingsPane = "speech" | "translate" | "vision" | "models" | "overlay";
+type MainView = "dialogue" | "lens" | "preferences";
+type PrefSection = "speech" | "translate" | "vision" | "models" | "overlay";
 
 const LANGUAGES = [
-  { code: "auto", label: "Auto Detect" },
+  { code: "auto", label: "Auto" },
   { code: "en", label: "English" },
-  { code: "zh", label: "Chinese (中文)" },
-  { code: "ja", label: "Japanese (日本語)" },
-  { code: "ko", label: "Korean (한국어)" },
+  { code: "zh", label: "Chinese" },
+  { code: "ja", label: "Japanese" },
+  { code: "ko", label: "Korean" },
   { code: "es", label: "Spanish" },
   { code: "fr", label: "French" },
   { code: "de", label: "German" },
@@ -107,7 +102,7 @@ const PREVIEW_CONFIG: AppConfig = {
     sync_audio_and_vision_target: true,
   },
   conversation: {
-    person1_name: "Person 1 (You)",
+    person1_name: "Person 1",
     person1_language: "en",
     person2_name: "Person 2",
     person2_language: "ja",
@@ -120,7 +115,7 @@ const PREVIEW_CONFIG: AppConfig = {
     click_through: true,
     exclude_from_capture: true,
     font_size_px: 18,
-    opacity: 0.88,
+    opacity: 0.9,
   },
   hotkeys: {
     snip_translate: "Ctrl+Shift+T",
@@ -131,9 +126,30 @@ const PREVIEW_CONFIG: AppConfig = {
   models_dir: null,
 };
 
+/** Minimal stepped ziggurat mark — Tower of Babel architectural geometry. */
+function ZigguratMark({ size = "sm" }: { size?: "sm" | "lg" }) {
+  if (size === "lg") {
+    return (
+      <div className="flex flex-col items-center gap-1.5 opacity-25" aria-hidden="true">
+        <span className="block h-[2px] w-4 bg-[#F4F3F0]" />
+        <span className="block h-[2px] w-7 bg-[#F4F3F0]" />
+        <span className="block h-[2px] w-10 bg-[#D95D39]" />
+        <span className="block h-[2px] w-14 bg-[#F4F3F0]" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col items-center gap-[3px]" aria-hidden="true">
+      <span className="block h-[2px] w-2 bg-[#F4F3F0]" />
+      <span className="block h-[2px] w-3.5 bg-[#D95D39]" />
+      <span className="block h-[2px] w-5 bg-[#F4F3F0]" />
+    </div>
+  );
+}
+
 export default function App() {
-  const [view, setView] = useState<MainView>("conversation");
-  const [settingsPane, setSettingsPane] = useState<SettingsPane>("speech");
+  const [view, setView] = useState<MainView>("dialogue");
+  const [prefSection, setPrefSection] = useState<PrefSection>("speech");
   const [cfg, setCfg] = useState<AppConfig | null>(IS_TAURI ? null : PREVIEW_CONFIG);
   const [status, setStatus] = useState<RuntimeStatus>({
     audio_running: false,
@@ -152,27 +168,18 @@ export default function App() {
   const [localServer, setLocalServer] = useState<LocalServerStatus | null>(null);
   const [llamaBinPath, setLlamaBinPath] = useState("llama-server.exe");
   const [overlayVisible, setOverlayVisible] = useState(false);
-  const [toast, setToast] = useState<{ kind: "info" | "warn" | "err"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "info" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [windowSearch, setWindowSearch] = useState("");
-  const [regionDraft, setRegionDraft] = useState({ x: 100, y: 100, width: 960, height: 540 });
-  const [audioLevels, setAudioLevels] = useState<{ p1: number; p2: number; main: number }>({
-    p1: 0,
-    p2: 0,
-    main: 0,
-  });
-
-  // Conversation composer
+  const [audioLevels, setAudioLevels] = useState<{ p1: number; p2: number }>({ p1: 0, p2: 0 });
   const [convSpeaker, setConvSpeaker] = useState<SpeakerRole>("person1");
   const [convDraft, setConvDraft] = useState("");
-
-  // Quick translator test
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
 
-  const notify = useCallback((kind: "info" | "warn" | "err", text: string) => {
-    setToast({ kind, text });
-    setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 4200);
+  const notify = useCallback((kind: "info" | "err", text: string) => {
+    setNotice({ kind, text });
+    setTimeout(() => setNotice((cur) => (cur?.text === text ? null : cur)), 3800);
   }, []);
 
   const refreshTargets = useCallback(async () => {
@@ -189,7 +196,7 @@ export default function App() {
       setMonitors(m);
       setOcrLangs(o);
     } catch (e) {
-      notify("warn", `Target refresh: ${String(e)}`);
+      notify("err", String(e));
     }
   }, [notify]);
 
@@ -203,7 +210,7 @@ export default function App() {
       setModels(m);
       setLocalServer(srv);
     } catch (e) {
-      notify("warn", String(e));
+      notify("err", String(e));
     }
   }, [notify]);
 
@@ -255,7 +262,6 @@ export default function App() {
         setAudioLevels((prev) => ({
           p1: p.speaker === "person1" ? pct : prev.p1,
           p2: p.speaker === "person2" ? pct : prev.p2,
-          main: p.speaker === "unknown" ? pct : prev.main,
         }));
       } else if (p.type === "status_changed") {
         setStatus((prev) => ({
@@ -264,13 +270,9 @@ export default function App() {
           vision_running: p.vision_running,
           conversation_running: p.conversation_running,
         }));
-        if (!p.audio_running) {
-          setAudioLevels({ p1: 0, p2: 0, main: 0 });
-        }
+        if (!p.audio_running) setAudioLevels({ p1: 0, p2: 0 });
         notify("info", p.message);
-      } else if (p.type === "warning") {
-        notify("warn", p.message);
-      } else if (p.type === "error") {
+      } else if (p.type === "warning" || p.type === "error") {
         notify("err", p.message);
       }
     });
@@ -297,7 +299,7 @@ export default function App() {
     try {
       await invoke("save_config", { config: next });
     } catch (e) {
-      notify("err", `Save failed: ${String(e)}`);
+      notify("err", String(e));
     }
   };
 
@@ -334,7 +336,7 @@ export default function App() {
     notify("info", `Isolated to ${mon.name.replace("\\\\.\\", "")}`);
   };
 
-  const applyRegionPreset = async (preset: "subtitles" | "center" | "custom") => {
+  const applyRegionPreset = async (preset: "subtitles" | "center") => {
     if (!cfg) return;
     const primary = monitors.find((m) => m.is_primary) ?? monitors[0];
     const mw = primary?.rect.width ?? 1920;
@@ -350,16 +352,13 @@ export default function App() {
             width: Math.round(mw * 0.76),
             height: Math.round(mh * 0.22),
           }
-        : preset === "center"
-        ? {
+        : {
             x: mx + Math.round(mw * 0.2),
             y: my + Math.round(mh * 0.2),
             width: Math.round(mw * 0.6),
             height: Math.round(mh * 0.6),
-          }
-        : regionDraft;
+          };
 
-    setRegionDraft(rect);
     await updateConfig({
       ...cfg,
       isolation: { ...cfg.isolation, visual_target: { kind: "region", rect } },
@@ -428,14 +427,11 @@ export default function App() {
       const res = await invoke<{
         translated_text: string;
         provider: string;
-        cached: boolean;
         latency_ms: number;
       }>("translate_manual", { text: "Hello, how are you today?" });
-      setTestResult(
-        `OK (${res.latency_ms}ms · ${res.provider}): "${res.translated_text}"`
-      );
+      setTestResult(`${res.latency_ms}ms · "${res.translated_text}"`);
     } catch (e) {
-      setTestResult(`Error: ${String(e)}`);
+      setTestResult(String(e));
     } finally {
       setTesting(false);
     }
@@ -444,13 +440,13 @@ export default function App() {
   const handleStartLocalServer = async () => {
     if (!cfg || !IS_TAURI) return;
     try {
-      notify("info", `Starting local llama-server (${cfg.translate.local_model_id})…`);
+      notify("info", `Starting llama-server (${cfg.translate.local_model_id})…`);
       const srv = await invoke<LocalServerStatus>("start_local_server", {
         llamaServerBin: llamaBinPath,
         modelId: cfg.translate.local_model_id,
       });
       setLocalServer(srv);
-      notify("info", `Local llama-server online at ${srv.base_url}`);
+      notify("info", `llama-server ready on ${srv.base_url}`);
     } catch (e) {
       notify("err", String(e));
     }
@@ -460,7 +456,7 @@ export default function App() {
     if (!IS_TAURI) return;
     const srv = await invoke<LocalServerStatus>("stop_local_server");
     setLocalServer(srv);
-    notify("info", "Local llama-server stopped");
+    notify("info", "llama-server stopped");
   };
 
   const handleDownloadModel = async (modelId: string) => {
@@ -476,7 +472,7 @@ export default function App() {
       await refreshModels();
       notify("info", `Installed ${modelId}`);
     } catch (e) {
-      notify("err", `Download failed: ${String(e)}`);
+      notify("err", String(e));
     }
   };
 
@@ -494,7 +490,7 @@ export default function App() {
   const copyText = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1400);
+    setTimeout(() => setCopiedId(null), 1300);
   };
 
   const filteredWindows = useMemo(() => {
@@ -511,42 +507,43 @@ export default function App() {
     [feed]
   );
 
-  const isolationBadge = useMemo(() => {
+  const activeTargetLabel = useMemo(() => {
     if (!cfg) return "Primary Display";
     const v = cfg.isolation.visual_target;
     if (v?.kind === "window") return v.process_name;
     if (v?.kind === "monitor") return v.name.replace("\\\\.\\", "");
-    if (v?.kind === "region") return `${v.rect.width}×${v.rect.height} region`;
+    if (v?.kind === "region") return `${v.rect.width}×${v.rect.height}`;
     return "Primary Display";
   }, [cfg]);
 
   if (!cfg) {
     return (
-      <div className="flex items-center justify-center min-h-[100dvh] bg-[#0B0E14] text-slate-400 text-sm">
+      <div className="flex items-center justify-center min-h-[100dvh] bg-[#0A0A0B] text-[#8B8B90] text-sm">
         Starting BabelLens…
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col h-screen bg-[#0B0E14] text-[#F0F4F8] overflow-hidden">
-      {/* Clean Single-Line Top Bar (64px) */}
-      <header className="h-16 shrink-0 px-5 border-b border-[#1E2532] bg-[#0F131B] flex items-center justify-between gap-4">
-        {/* Brand + 3-Item Segmented Nav */}
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-xs tracking-tight text-white">
-              BL
-            </div>
-            <span className="font-semibold text-[15px] tracking-tight text-white">BabelLens</span>
+    <div className="flex h-screen bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none">
+      {/* Slim Arc / Linear Left Rail (Borderless tonal separation) */}
+      <aside className="w-[208px] shrink-0 bg-[#0F0F11] flex flex-col justify-between py-5 px-3">
+        <div className="space-y-6">
+          {/* Ziggurat Brand Mark */}
+          <div className="flex items-center gap-3 px-2.5">
+            <ZigguratMark />
+            <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
+              BabelLens
+            </span>
           </div>
 
-          <nav className="flex items-center bg-[#0B0E14] p-1 rounded-xl border border-[#1E2532]">
+          {/* 3 Quiet Destinations */}
+          <nav className="space-y-0.5">
             {(
               [
-                { id: "conversation", label: "Conversation", icon: Users },
-                { id: "capture", label: "Screen & Audio", icon: Monitor },
-                { id: "settings", label: "Engines & Models", icon: Sliders },
+                { id: "dialogue", label: "Dialogue", icon: ChatsCircle },
+                { id: "lens", label: "Lens", icon: Aperture },
+                { id: "preferences", label: "Preferences", icon: SlidersHorizontal },
               ] as const
             ).map(({ id, label, icon: Icon }) => {
               const active = view === id;
@@ -554,13 +551,17 @@ export default function App() {
                 <button
                   key={id}
                   onClick={() => setView(id)}
-                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer active:scale-[0.98] ${
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition cursor-pointer ${
                     active
-                      ? "bg-[#1A2230] text-white shadow-sm"
-                      : "text-slate-400 hover:text-slate-200"
+                      ? "bg-[#1A1A1E] text-[#F4F3F0] font-medium"
+                      : "text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03]"
                   }`}
                 >
-                  <Icon className={`w-3.5 h-3.5 ${active ? "text-blue-400" : "text-slate-500"}`} />
+                  <Icon
+                    size={16}
+                    weight={active ? "fill" : "regular"}
+                    className={active ? "text-[#D95D39]" : "text-[#6E6E75]"}
+                  />
                   {label}
                 </button>
               );
@@ -568,104 +569,60 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Primary Quick Controls (Zero wrapping, clear contrast) */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={toggleConversation}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer active:scale-[0.98] ${
-              status.conversation_running
-                ? "bg-rose-600 hover:bg-rose-500 text-white"
-                : "bg-blue-600 hover:bg-blue-500 text-white"
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            {status.conversation_running ? "Stop 2-Way" : "Start 2-Way"}
-          </button>
-
-          <button
-            onClick={toggleVision}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition cursor-pointer active:scale-[0.98] ${
-              status.vision_running
-                ? "bg-rose-600/20 border-rose-500/50 text-rose-200"
-                : "bg-[#151B26] hover:bg-[#1C2433] border-[#252F40] text-slate-200"
-            }`}
-          >
-            {status.vision_running ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            {status.vision_running ? "Stop Watch" : "Watch"}
-          </button>
-
-          <button
-            onClick={handleCaptureOnce}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap bg-[#151B26] hover:bg-[#1C2433] border border-[#252F40] text-slate-200 transition cursor-pointer active:scale-[0.98]"
-            title="Snip isolated target (Ctrl+Shift+T)"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            Snip
-          </button>
-
-          <button
-            onClick={handleToggleOverlay}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition cursor-pointer active:scale-[0.98] ${
-              overlayVisible
-                ? "bg-blue-600/20 border-blue-500/50 text-blue-200"
-                : "bg-[#151B26] hover:bg-[#1C2433] border-[#252F40] text-slate-300"
-            }`}
-            title="Toggle click-through overlay (Ctrl+Shift+O)"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Overlay
-          </button>
+        {/* Quiet Bottom Utility Strip (No noisy pills) */}
+        <div className="px-2.5 space-y-2.5 pt-4 border-t border-white/[0.06]">
+          <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
+            <span>Target</span>
+            <span className="font-mono-num text-[#B4B4BA] truncate max-w-[110px]" title={activeTargetLabel}>
+              {activeTargetLabel}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleCaptureOnce}
+              className="flex-1 py-1.5 rounded-md text-[12px] font-medium bg-[#18181C] hover:bg-[#222228] text-[#E4E3DF] transition cursor-pointer active:scale-[0.98]"
+              title="Snip target (Ctrl+Shift+T)"
+            >
+              Snip
+            </button>
+            <button
+              onClick={handleToggleOverlay}
+              className={`flex-1 py-1.5 rounded-md text-[12px] font-medium transition cursor-pointer active:scale-[0.98] ${
+                overlayVisible
+                  ? "bg-[#D95D39]/20 text-[#F28C6E]"
+                  : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
+              }`}
+              title="Toggle overlay (Ctrl+Shift+O)"
+            >
+              Overlay
+            </button>
+          </div>
         </div>
-      </header>
+      </aside>
 
-      {/* Transient Status Banner */}
-      {toast && (
-        <div
-          className={`px-6 py-2 text-xs font-medium border-b ${
-            toast.kind === "err"
-              ? "bg-rose-950/80 border-rose-800/80 text-rose-100"
-              : toast.kind === "warn"
-              ? "bg-amber-950/70 border-amber-800/70 text-amber-100"
-              : "bg-blue-950/60 border-blue-800/50 text-blue-100"
-          }`}
-        >
-          {toast.text}
-        </div>
-      )}
+      {/* Main Content Stage */}
+      <main className="flex-1 flex flex-col min-w-0 bg-[#0A0A0B] overflow-hidden relative">
+        {/* Whisper-Quiet Floating Toast */}
+        {notice && (
+          <div
+            className={`absolute top-4 right-6 z-50 px-3.5 py-2 rounded-lg text-xs font-medium backdrop-blur-md transition ${
+              notice.kind === "err"
+                ? "bg-[#2A1412]/95 text-[#FCA5A5] border border-[#5B211C]"
+                : "bg-[#18181C]/95 text-[#E4E3DF] border border-white/10"
+            }`}
+          >
+            {notice.text}
+          </div>
+        )}
 
-      {/* Main Canvas */}
-      <main className="flex-1 overflow-y-auto">
-        {/* ===================== VIEW 1: CONVERSATION (PERSON 1 <-> PERSON 2) ===================== */}
-        {view === "conversation" && (
-          <div className="max-w-4xl mx-auto h-full flex flex-col p-6 gap-5">
-            {/* Dual-Speaker Bar */}
-            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-3">
-              {/* Person 1 */}
-              <div className="rounded-xl bg-[#12161F] border border-[#1E2532] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-xs font-semibold text-blue-400">
-                    <span className="w-2 h-2 rounded-full bg-blue-500" />
-                    Person 1 · Mic
-                  </span>
-                  <div className="w-20 h-1.5 bg-[#0B0E14] rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-blue-500 transition-all duration-75"
-                      style={{ width: `${audioLevels.p1}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    aria-label="Person 1 name"
-                    value={cfg.conversation.person1_name}
-                    onChange={(e) =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, person1_name: e.target.value },
-                      })
-                    }
-                    className="flex-1 min-w-0 bg-[#0B0E14] border border-[#232B3A] focus:border-blue-500 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none"
-                  />
+        {/* ============================= 1. DIALOGUE ============================= */}
+        {view === "dialogue" && (
+          <div className="flex-1 flex flex-col h-full">
+            {/* Minimal Single-Line Header */}
+            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 text-[13px]">
+                <div className="flex items-center gap-2">
+                  <span className="text-[#8B8B90]">Person 1</span>
                   <select
                     aria-label="Person 1 language"
                     value={cfg.conversation.person1_language}
@@ -675,7 +632,36 @@ export default function App() {
                         conversation: { ...cfg.conversation, person1_language: e.target.value },
                       })
                     }
-                    className="bg-[#0B0E14] border border-[#232B3A] rounded-lg px-2.5 py-1.5 text-xs"
+                    className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
+                  >
+                    {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  onClick={swapConversationLanguages}
+                  className="p-1.5 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] hover:bg-white/[0.05] transition cursor-pointer"
+                  title="Swap languages"
+                >
+                  <ArrowsLeftRight size={14} />
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-[#8B8B90]">Person 2</span>
+                  <select
+                    aria-label="Person 2 language"
+                    value={cfg.conversation.person2_language}
+                    onChange={(e) =>
+                      updateConfig({
+                        ...cfg,
+                        conversation: { ...cfg.conversation, person2_language: e.target.value },
+                      })
+                    }
+                    className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
                   >
                     {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
                       <option key={l.code} value={l.code}>
@@ -686,16 +672,8 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Center Swap + Dual Channel */}
-              <div className="flex md:flex-col items-center justify-center gap-2">
-                <button
-                  onClick={swapConversationLanguages}
-                  className="p-2.5 rounded-xl bg-[#12161F] hover:bg-[#1A2230] border border-[#1E2532] text-slate-300 cursor-pointer active:scale-[0.97]"
-                  title="Swap languages"
-                >
-                  <ArrowLeftRight className="w-4 h-4" />
-                </button>
-                <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer whitespace-nowrap">
+              <div className="flex items-center gap-4">
+                <label className="flex items-center gap-2 text-xs text-[#8B8B90] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={cfg.conversation.dual_channel_windows}
@@ -708,264 +686,248 @@ export default function App() {
                         },
                       })
                     }
-                    className="accent-blue-500"
+                    className="accent-[#D95D39]"
                   />
                   Dual-Channel
                 </label>
-              </div>
 
-              {/* Person 2 */}
-              <div className="rounded-xl bg-[#12161F] border border-[#1E2532] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-xs font-semibold text-amber-400">
-                    <span className="w-2 h-2 rounded-full bg-amber-400" />
-                    Person 2 · App Audio
-                  </span>
-                  <div className="w-20 h-1.5 bg-[#0B0E14] rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-amber-400 transition-all duration-75"
-                      style={{ width: `${audioLevels.p2}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    aria-label="Person 2 name"
-                    value={cfg.conversation.person2_name}
-                    onChange={(e) =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, person2_name: e.target.value },
-                      })
-                    }
-                    className="flex-1 min-w-0 bg-[#0B0E14] border border-[#232B3A] focus:border-amber-400 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none"
-                  />
-                  <select
-                    aria-label="Person 2 language"
-                    value={cfg.conversation.person2_language}
-                    onChange={(e) =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, person2_language: e.target.value },
-                      })
-                    }
-                    className="bg-[#0B0E14] border border-[#232B3A] rounded-lg px-2.5 py-1.5 text-xs"
-                  >
-                    {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Clean Dialogue Stream */}
-            <div className="flex-1 min-h-[340px] rounded-xl border border-[#1E2532] bg-[#12161F] flex flex-col overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[#1E2532] flex items-center justify-between text-xs text-slate-400">
-                <span>
-                  Isolated target:{" "}
-                  <strong className="text-slate-200 font-mono-num">{isolationBadge}</strong>
-                </span>
                 {speechFeed.length > 0 && (
                   <button
                     onClick={() => {
                       if (IS_TAURI) invoke("clear_history");
                       setFeed([]);
                     }}
-                    className="hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                    className="text-xs text-[#6E6E75] hover:text-[#F4F3F0] transition cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" /> Clear
+                    Clear
                   </button>
                 )}
-              </div>
 
-              <div className="flex-1 overflow-y-auto p-5 space-y-3.5">
+                <button
+                  onClick={toggleConversation}
+                  className={`px-4 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer active:scale-[0.98] ${
+                    status.conversation_running
+                      ? "bg-[#222228] text-[#F4F3F0] hover:bg-[#2C2C34]"
+                      : "bg-[#D95D39] hover:bg-[#E56A46] text-white"
+                  }`}
+                >
+                  {status.conversation_running ? "Stop Listening" : "Start Dialogue"}
+                </button>
+              </div>
+            </header>
+
+            {/* Thin 2px Live Audio Meter Hairline (only visible while listening) */}
+            {status.conversation_running && (
+              <div className="h-[2px] w-full bg-white/[0.04] flex">
+                <div
+                  className="h-full bg-[#D95D39] transition-all duration-75"
+                  style={{ width: `${Math.max(4, Math.max(audioLevels.p1, audioLevels.p2))}%` }}
+                />
+              </div>
+            )}
+
+            {/* Borderless Breathing Conversation Canvas */}
+            <div className="flex-1 overflow-y-auto px-8 py-8 select-text">
+              <div className="max-w-2xl mx-auto h-full flex flex-col">
                 {speechFeed.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center px-6">
-                    <div className="w-11 h-11 rounded-2xl bg-[#1A2230] border border-[#252F40] flex items-center justify-center mb-3.5">
-                      <Users className="w-5 h-5 text-blue-400" />
-                    </div>
-                    <p className="text-sm font-medium text-white">
-                      Two-way live interpreter
-                    </p>
-                    <p className="text-xs text-slate-400 mt-1.5 max-w-md leading-relaxed">
-                      Click <strong className="text-slate-200">Start 2-Way</strong> to listen to your
-                      microphone as <span className="text-blue-400">Person 1</span> and your isolated
-                      app audio as <span className="text-amber-400">Person 2</span>, or type below to
-                      translate a turn immediately.
+                  <div className="my-auto flex flex-col items-center text-center py-16">
+                    <ZigguratMark size="lg" />
+                    <h2 className="mt-6 text-lg font-medium tracking-[-0.02em] text-[#F4F3F0]">
+                      Two voices, one shared tongue.
+                    </h2>
+                    <p className="mt-2 text-[13px] text-[#8B8B90] max-w-sm leading-relaxed">
+                      Start Dialogue to capture your microphone as Person 1 and your isolated app
+                      audio as Person 2 — or type a line below.
                     </p>
                   </div>
                 ) : (
-                  [...speechFeed].reverse().map((turn) => {
-                    const isP1 = turn.speaker === "person1";
-                    const isP2 = turn.speaker === "person2";
-                    return (
-                      <div
-                        key={turn.id}
-                        className={`flex flex-col ${isP1 ? "items-end" : "items-start"}`}
-                      >
+                  <div className="space-y-6 pb-8">
+                    {[...speechFeed].reverse().map((turn) => {
+                      const isP1 = turn.speaker === "person1";
+                      return (
                         <div
-                          className={`max-w-[78%] rounded-2xl px-4 py-3 border space-y-1 ${
-                            isP1
-                              ? "bg-blue-500/12 border-blue-500/30 rounded-br-sm"
-                              : isP2
-                              ? "bg-amber-500/12 border-amber-500/30 rounded-bl-sm"
-                              : "bg-[#1A2230] border-[#252F40]"
-                          }`}
+                          key={turn.id}
+                          className={`group flex flex-col ${isP1 ? "items-end" : "items-start"}`}
                         >
-                          <div className="flex items-center justify-between gap-4 text-[11px]">
-                            <span
-                              className={`font-semibold flex items-center gap-1.5 ${
-                                isP1
-                                  ? "text-blue-400"
-                                  : isP2
-                                  ? "text-amber-400"
-                                  : "text-slate-300"
+                          <div
+                            className={`max-w-[82%] ${
+                              isP1
+                                ? "bg-[#151518] border-r-2 border-[#D95D39] rounded-l-xl rounded-tr-xl px-4 py-3 text-right"
+                                : "pl-3 border-l border-white/15 py-0.5 text-left"
+                            }`}
+                          >
+                            <div
+                              className={`flex items-center gap-2.5 text-[11px] text-[#6E6E75] mb-1 ${
+                                isP1 ? "justify-end" : "justify-start"
                               }`}
                             >
-                              <User className="w-3 h-3" />
-                              {turn.speaker_label}
-                            </span>
-                            <div className="flex items-center gap-2 text-slate-500 font-mono-num">
-                              <span>{turn.latency.total_ms}ms</span>
+                              <span className="font-medium text-[#9E9EA6]">
+                                {turn.speaker_label}
+                              </span>
+                              <span className="font-mono-num opacity-0 group-hover:opacity-100 transition">
+                                {turn.latency.total_ms}ms
+                              </span>
                               <button
                                 onClick={() =>
                                   copyText(turn.id, turn.translation || turn.transcript)
                                 }
-                                className="hover:text-slate-200 cursor-pointer"
-                                title="Copy translation"
+                                className="opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
+                                title="Copy"
                               >
-                                {copiedId === turn.id ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
+                                {copiedId === turn.id ? <Check size={12} /> : <Copy size={12} />}
                               </button>
                             </div>
-                          </div>
-                          <p className="text-xs text-slate-400">{turn.transcript}</p>
-                          {turn.translation && (
-                            <p className="text-[15px] text-white font-medium leading-snug">
-                              {turn.translation}
+                            <p className="text-[13px] text-[#8B8B90] leading-relaxed">
+                              {turn.transcript}
                             </p>
-                          )}
+                            {turn.translation && (
+                              <p className="mt-1 text-[16px] text-[#F4F3F0] font-medium tracking-[-0.01em] leading-snug">
+                                {turn.translation}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                  </div>
                 )}
               </div>
+            </div>
 
-              {/* Minimal Bottom Composer */}
-              <div className="p-3 border-t border-[#1E2532] bg-[#0F131B] flex items-center gap-2">
-                <div className="flex rounded-lg border border-[#232B3A] bg-[#0B0E14] p-0.5 shrink-0">
+            {/* Raycast-Style Floating Bottom Command Input */}
+            <div className="shrink-0 px-8 pb-6 pt-2">
+              <div className="max-w-2xl mx-auto bg-[#141417] border border-white/[0.08] focus-within:border-white/[0.18] rounded-xl px-2 py-1.5 flex items-center gap-2 transition">
+                <div className="flex items-center bg-[#0A0A0B] rounded-lg p-0.5 shrink-0">
                   <button
                     onClick={() => setConvSpeaker("person1")}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
                       convSpeaker === "person1"
-                        ? "bg-blue-600 text-white"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "bg-[#222228] text-[#F4F3F0]"
+                        : "text-[#6E6E75] hover:text-[#B4B4BA]"
                     }`}
                   >
                     Person 1
                   </button>
                   <button
                     onClick={() => setConvSpeaker("person2")}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
                       convSpeaker === "person2"
-                        ? "bg-amber-500 text-slate-950 font-semibold"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "bg-[#222228] text-[#F4F3F0]"
+                        : "text-[#6E6E75] hover:text-[#B4B4BA]"
                     }`}
                   >
                     Person 2
                   </button>
                 </div>
+
                 <input
                   value={convDraft}
                   onChange={(e) => setConvDraft(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleSendConversation()}
-                  placeholder={`Message as ${
+                  placeholder={`Write as ${
                     convSpeaker === "person1"
                       ? cfg.conversation.person1_name
                       : cfg.conversation.person2_name
                   }…`}
-                  className="flex-1 bg-[#0B0E14] border border-[#232B3A] focus:border-blue-500 rounded-lg px-3 py-1.5 text-sm focus:outline-none"
+                  className="flex-1 bg-transparent text-[13px] text-[#F4F3F0] placeholder:text-[#5C5C62] px-2 py-1.5 focus:outline-none"
                 />
+
                 <button
                   onClick={handleSendConversation}
-                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                  className="p-2 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white transition cursor-pointer active:scale-[0.96]"
+                  title="Translate & send"
                 >
-                  <Send className="w-3.5 h-3.5" /> Send
+                  <PaperPlaneRight size={14} weight="fill" />
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* ===================== VIEW 2: SCREEN & AUDIO ISOLATION ===================== */}
-        {view === "capture" && (
-          <div className="max-w-6xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left: Isolation Controls */}
-            <section className="lg:col-span-5 space-y-4">
-              <div className="rounded-xl border border-[#1E2532] bg-[#12161F] p-4 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-white">Target Isolation</h2>
-                  <button
-                    onClick={refreshTargets}
-                    className="p-1.5 rounded-lg bg-[#1A2230] hover:bg-[#232D3F] text-slate-300 cursor-pointer"
-                    title="Refresh apps and windows"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+        {/* ============================= 2. LENS (ISOLATION) ============================= */}
+        {view === "lens" && (
+          <div className="flex-1 flex flex-col h-full">
+            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 text-[13px]">
+                <select
+                  value={cfg.source_language}
+                  onChange={(e) => updateConfig({ ...cfg, source_language: e.target.value })}
+                  className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
+                >
+                  {LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[#5C5C62]">→</span>
+                <select
+                  value={cfg.target_language}
+                  onChange={(e) => updateConfig({ ...cfg, target_language: e.target.value })}
+                  className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
+                >
+                  {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-                {/* Global Translation Direction */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] text-slate-400">From</label>
-                    <select
-                      value={cfg.source_language}
-                      onChange={(e) => updateConfig({ ...cfg, source_language: e.target.value })}
-                      className="mt-1 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-2.5 py-1.5 text-xs"
-                    >
-                      {LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-slate-400">To</label>
-                    <select
-                      value={cfg.target_language}
-                      onChange={(e) => updateConfig({ ...cfg, target_language: e.target.value })}
-                      className="mt-1 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-2.5 py-1.5 text-xs"
-                    >
-                      {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={toggleAudio}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    status.audio_running && !status.conversation_running
+                      ? "bg-[#222228] text-[#F4F3F0]"
+                      : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
+                  }`}
+                >
+                  {status.audio_running && !status.conversation_running ? (
+                    <MicrophoneSlash size={14} />
+                  ) : (
+                    <Microphone size={14} />
+                  )}
+                  {status.audio_running && !status.conversation_running ? "Stop Audio" : "Audio"}
+                </button>
 
-                {/* Audio Source */}
-                <div className="space-y-1.5">
+                <button
+                  onClick={toggleVision}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    status.vision_running
+                      ? "bg-[#222228] text-[#F4F3F0]"
+                      : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
+                  }`}
+                >
+                  {status.vision_running ? <EyeSlash size={14} /> : <Eye size={14} />}
+                  {status.vision_running ? "Stop Watch" : "Watch"}
+                </button>
+
+                <button
+                  onClick={handleCaptureOnce}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                >
+                  Snip Once
+                </button>
+              </div>
+            </header>
+
+            {/* Asymmetric Borderless 2-Column Split */}
+            <div className="flex-1 grid grid-cols-1 md:grid-cols-[272px_1fr] overflow-hidden">
+              {/* Left Quiet Target Rail */}
+              <div className="border-r border-white/[0.06] p-5 overflow-y-auto space-y-6">
+                {/* Audio Isolation */}
+                <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <label className="text-[11px] text-slate-400">Audio Source</label>
+                    <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
+                      App Audio
+                    </span>
                     <button
-                      onClick={toggleAudio}
-                      className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full cursor-pointer ${
-                        status.audio_running && !status.conversation_running
-                          ? "bg-rose-600 text-white"
-                          : "bg-blue-600/20 text-blue-300 hover:bg-blue-600/30"
-                      }`}
+                      onClick={refreshTargets}
+                      className="text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
+                      title="Refresh targets"
                     >
-                      {status.audio_running && !status.conversation_running ? "Stop Audio" : "Listen"}
+                      <ArrowClockwise size={13} />
                     </button>
                   </div>
                   <select
@@ -991,35 +953,38 @@ export default function App() {
                       }
                       updateConfig({ ...cfg, isolation: { ...cfg.isolation, audio_target } });
                     }}
-                    className="w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-2.5 py-2 text-xs"
+                    className="w-full bg-[#141417] rounded-lg px-2.5 py-2 text-xs text-[#E4E3DF] focus:outline-none"
                   >
-                    <option value="system_loopback">System Audio (All Apps)</option>
+                    <option value="system_loopback">All System Audio</option>
                     <option value="microphone">Microphone</option>
-                    <optgroup label="Single App (WASAPI Process Loopback)">
+                    <optgroup label="Isolated App (.exe)">
                       {processes.map((p) => (
                         <option key={p.pid} value={`pid:${p.pid}`}>
-                          {p.name} (PID {p.pid})
+                          {p.name}
                         </option>
                       ))}
                     </optgroup>
                   </select>
                 </div>
 
-                {/* Window Picker */}
+                {/* Window Isolation */}
                 <div className="space-y-2">
-                  <label className="text-[11px] text-slate-400">
-                    Isolate Window ({windows.length})
-                  </label>
+                  <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
+                    Windows ({windows.length})
+                  </span>
                   <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                    <MagnifyingGlass
+                      size={13}
+                      className="text-[#5C5C62] absolute left-2.5 top-2.5"
+                    />
                     <input
                       value={windowSearch}
                       onChange={(e) => setWindowSearch(e.target.value)}
-                      placeholder="Filter open windows…"
-                      className="w-full bg-[#0B0E14] border border-[#232B3A] focus:border-blue-500 rounded-lg pl-8 pr-3 py-1.5 text-xs focus:outline-none"
+                      placeholder="Filter…"
+                      className="w-full bg-[#141417] rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-[#F4F3F0] placeholder:text-[#5C5C62] focus:outline-none"
                     />
                   </div>
-                  <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
+                  <div className="space-y-0.5 max-h-56 overflow-y-auto">
                     {filteredWindows.map((w) => {
                       const selected =
                         cfg.isolation.visual_target?.kind === "window" &&
@@ -1028,14 +993,19 @@ export default function App() {
                         <button
                           key={w.hwnd}
                           onClick={() => selectWindowTarget(w)}
-                          className={`w-full text-left px-3 py-2 rounded-lg text-xs border transition cursor-pointer ${
+                          className={`w-full text-left px-2.5 py-2 rounded-lg transition cursor-pointer ${
                             selected
-                              ? "bg-blue-600/15 border-blue-500/60 text-white"
-                              : "bg-[#0B0E14] border-[#1E2532] hover:border-[#2E394D] text-slate-300"
+                              ? "bg-[#1A1A1E] text-[#F4F3F0]"
+                              : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.03]"
                           }`}
                         >
-                          <div className="font-medium truncate">{w.title}</div>
-                          <div className="text-[10px] text-slate-500 font-mono-num">
+                          <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                            {selected && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#D95D39] shrink-0" />
+                            )}
+                            <span className="truncate">{w.title}</span>
+                          </div>
+                          <div className="text-[10px] text-[#5C5C62] font-mono-num mt-0.5">
                             {w.process_name} · {w.rect.width}×{w.rect.height}
                           </div>
                         </button>
@@ -1044,182 +1014,156 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Monitors & Region Presets */}
-                <div className="space-y-2 pt-2 border-t border-[#1E2532]">
-                  <label className="text-[11px] text-slate-400">Display or Quick Region</label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {monitors.map((m) => (
-                      <button
-                        key={m.id}
-                        onClick={() => selectMonitorTarget(m)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-num border cursor-pointer ${
-                          cfg.isolation.visual_target?.kind === "monitor" &&
-                          cfg.isolation.visual_target.id === m.id
-                            ? "bg-blue-600/20 border-blue-500 text-blue-200"
-                            : "bg-[#0B0E14] border-[#232B3A] text-slate-300 hover:border-[#344259]"
-                        }`}
-                      >
-                        {m.name.replace("\\\\.\\", "")} ({m.rect.width}×{m.rect.height})
-                      </button>
-                    ))}
+                {/* Displays & Presets */}
+                <div className="space-y-2">
+                  <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
+                    Displays & Regions
+                  </span>
+                  <div className="space-y-0.5">
+                    {monitors.map((m) => {
+                      const selected =
+                        cfg.isolation.visual_target?.kind === "monitor" &&
+                        cfg.isolation.visual_target.id === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          onClick={() => selectMonitorTarget(m)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono-num flex items-center justify-between cursor-pointer ${
+                            selected
+                              ? "bg-[#1A1A1E] text-[#F4F3F0]"
+                              : "text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03]"
+                          }`}
+                        >
+                          <span>{m.name.replace("\\\\.\\", "")}</span>
+                          <span className="text-[10px] text-[#5C5C62]">
+                            {m.rect.width}×{m.rect.height}
+                          </span>
+                        </button>
+                      );
+                    })}
                     <button
                       onClick={() => applyRegionPreset("subtitles")}
-                      className="px-2.5 py-1 rounded-lg text-[11px] bg-[#1A2230] hover:bg-[#232D3F] text-slate-200 cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03] cursor-pointer"
                     >
-                      Subtitle Strip
+                      Bottom Subtitle Strip
                     </button>
                     <button
                       onClick={() => applyRegionPreset("center")}
-                      className="px-2.5 py-1 rounded-lg text-[11px] bg-[#1A2230] hover:bg-[#232D3F] text-slate-200 cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03] cursor-pointer"
                     >
-                      Center Box
+                      Center Focus Box
                     </button>
                   </div>
                 </div>
               </div>
-            </section>
 
-            {/* Right: Live Feed */}
-            <section className="lg:col-span-7 rounded-xl border border-[#1E2532] bg-[#12161F] flex flex-col min-h-[540px]">
-              <div className="px-4 py-3 border-b border-[#1E2532] flex items-center justify-between">
-                <span className="text-sm font-semibold text-white">Live Output</span>
-                <button
-                  onClick={() => {
-                    if (IS_TAURI) invoke("clear_history");
-                    setFeed([]);
-                  }}
-                  className="text-xs text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Clear
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* Right Wide Output Stream */}
+              <div className="overflow-y-auto px-8 py-6 select-text">
                 {feed.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 px-8">
-                    <Camera className="w-8 h-8 mb-3 opacity-30" />
-                    <p className="text-sm text-slate-200 font-medium">Ready to capture</p>
-                    <p className="text-xs mt-1 max-w-sm">
-                      Click <strong>Snip</strong> (<span className="font-mono-num">Ctrl+Shift+T</span>)
-                      to translate your isolated window or primary display in one click.
+                  <div className="h-full flex flex-col items-center justify-center text-center">
+                    <p className="text-sm font-medium text-[#F4F3F0]">Isolated capture ready</p>
+                    <p className="mt-1.5 text-xs text-[#6E6E75] max-w-xs leading-relaxed">
+                      Pick a window or display on the left, then press{" "}
+                      <span className="font-mono-num text-[#B4B4BA]">Ctrl+Shift+T</span> to snip.
                     </p>
                   </div>
                 ) : (
-                  feed.map((item) => {
-                    if (item.modality === "speech") {
+                  <div className="max-w-3xl divide-y divide-white/[0.06]">
+                    {feed.map((item) => {
+                      if (item.modality === "speech") {
+                        return (
+                          <article key={item.id} className="py-5 first:pt-0 space-y-1">
+                            <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
+                              <span>{item.speaker_label}</span>
+                              <span className="font-mono-num">{item.latency.total_ms}ms</span>
+                            </div>
+                            <p className="text-[13px] text-[#8B8B90]">{item.transcript}</p>
+                            {item.translation && (
+                              <p className="text-[15px] text-[#F4F3F0] font-medium">
+                                {item.translation}
+                              </p>
+                            )}
+                          </article>
+                        );
+                      }
+                      const l = item.result.latency;
                       return (
-                        <div
-                          key={item.id}
-                          className="p-3.5 rounded-xl bg-[#0B0E14] border border-[#1E2532] space-y-1"
-                        >
-                          <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span className="text-blue-400 font-medium">
-                              {item.speaker_label} · {item.stt_provider}
-                            </span>
-                            <span className="font-mono-num">{item.latency.total_ms}ms</span>
+                        <article key={item.id} className="py-5 first:pt-0 space-y-2 group">
+                          <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
+                            <span>Screen · {item.result.blocks.length} lines</span>
+                            <div className="flex items-center gap-3 font-mono-num">
+                              <span>
+                                {l.capture_ms}ms cap · {l.inference_ms}ms ocr · {l.translate_ms}ms tr
+                              </span>
+                              <button
+                                onClick={() =>
+                                  copyText(
+                                    item.id,
+                                    item.result.translated_full_text || item.result.full_text
+                                  )
+                                }
+                                className="hover:text-[#F4F3F0] cursor-pointer"
+                              >
+                                {copiedId === item.id ? <Check size={13} /> : <Copy size={13} />}
+                              </button>
+                            </div>
                           </div>
-                          <p className="text-xs text-slate-400">{item.transcript}</p>
-                          {item.translation && (
-                            <p className="text-sm text-white font-medium">{item.translation}</p>
-                          )}
-                        </div>
-                      );
-                    }
-                    const l = item.result.latency;
-                    return (
-                      <div
-                        key={item.id}
-                        className="p-3.5 rounded-xl bg-[#0B0E14] border border-[#1E2532] space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 gap-2 flex-wrap">
-                          <span className="text-blue-400 font-medium">
-                            Screen · {item.result.blocks.length} lines
-                          </span>
-                          <div className="flex items-center gap-2 font-mono-num">
-                            <span>
-                              cap {l.capture_ms}ms · ocr {l.inference_ms}ms · tr {l.translate_ms}ms
-                              {l.cache_hits > 0 ? ` · ${l.cache_hits} cached` : ""}
-                            </span>
-                            <button
-                              onClick={() =>
-                                copyText(
-                                  item.id,
-                                  item.result.translated_full_text || item.result.full_text
-                                )
-                              }
-                              className="hover:text-white cursor-pointer"
-                            >
-                              {copiedId === item.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                        <p className="text-xs text-slate-400 whitespace-pre-wrap">
-                          {item.result.full_text}
-                        </p>
-                        {item.result.translated_full_text && (
-                          <p className="text-sm text-white font-medium whitespace-pre-wrap">
-                            {item.result.translated_full_text}
+                          <p className="text-[13px] text-[#8B8B90] whitespace-pre-wrap leading-relaxed">
+                            {item.result.full_text}
                           </p>
-                        )}
-                      </div>
-                    );
-                  })
+                          {item.result.translated_full_text && (
+                            <p className="text-[15px] text-[#F4F3F0] font-medium whitespace-pre-wrap leading-relaxed">
+                              {item.result.translated_full_text}
+                            </p>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-            </section>
+            </div>
           </div>
         )}
 
-        {/* ===================== VIEW 3: ENGINES, MODELS & OVERLAY ===================== */}
-        {view === "settings" && (
-          <div className="max-w-5xl mx-auto p-6 grid grid-cols-1 md:grid-cols-[200px_1fr] gap-6">
-            {/* Clean Sub-Nav */}
-            <aside className="space-y-1">
+        {/* ============================= 3. PREFERENCES ============================= */}
+        {view === "preferences" && (
+          <div className="flex-1 flex flex-col h-full">
+            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center gap-6">
               {(
                 [
-                  { id: "speech", label: "Speech (STT)", icon: Mic },
-                  { id: "translate", label: "Translation", icon: Globe },
-                  { id: "vision", label: "Screen Vision", icon: Eye },
-                  { id: "models", label: "Local Models", icon: HardDrive },
-                  { id: "overlay", label: "Overlay & Keys", icon: Layers },
+                  { id: "speech", label: "Speech" },
+                  { id: "translate", label: "Translation" },
+                  { id: "vision", label: "Vision" },
+                  { id: "models", label: "Local Models" },
+                  { id: "overlay", label: "Overlay & Keys" },
                 ] as const
-              ).map(({ id, label, icon: Icon }) => (
+              ).map(({ id, label }) => (
                 <button
                   key={id}
-                  onClick={() => setSettingsPane(id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition ${
-                    settingsPane === id
-                      ? "bg-[#1A2230] text-white"
-                      : "text-slate-400 hover:text-slate-200 hover:bg-[#12161F]"
+                  onClick={() => setPrefSection(id)}
+                  className={`h-full text-[13px] font-medium border-b-2 transition cursor-pointer ${
+                    prefSection === id
+                      ? "border-[#D95D39] text-[#F4F3F0]"
+                      : "border-transparent text-[#6E6E75] hover:text-[#B4B4BA]"
                   }`}
                 >
-                  <Icon
-                    className={`w-3.5 h-3.5 ${
-                      settingsPane === id ? "text-blue-400" : "text-slate-500"
-                    }`}
-                  />
                   {label}
                 </button>
               ))}
-            </aside>
+            </header>
 
-            {/* Settings Content */}
-            <div className="rounded-xl border border-[#1E2532] bg-[#12161F] p-6 space-y-5">
-              {settingsPane === "speech" && (
-                <>
-                  <div>
-                    <h2 className="text-base font-semibold text-white">Speech-to-Text Engine</h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Run fully offline with Qwen3-ASR or connect any cloud / custom endpoint.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium">Backend</label>
+            <div className="flex-1 overflow-y-auto px-8 py-8">
+              <div className="max-w-2xl divide-y divide-white/[0.06]">
+                {prefSection === "speech" && (
+                  <>
+                    <div className="pb-6 flex items-center justify-between gap-6">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Speech Engine</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">
+                          Local Qwen3-ASR (offline) or cloud/custom transcription endpoint
+                        </div>
+                      </div>
                       <select
                         value={cfg.stt.backend}
                         onChange={(e) =>
@@ -1228,20 +1172,26 @@ export default function App() {
                             stt: { ...cfg.stt, backend: e.target.value as SttBackendKind },
                           })
                         }
-                        className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
+                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0] focus:outline-none"
                       >
-                        <option value="local_qwen3_asr">Local — Qwen3-ASR (sherpa-onnx)</option>
-                        <option value="local_whisper">Local — Whisper (sherpa-onnx)</option>
-                        <option value="open_ai">Cloud — OpenAI</option>
-                        <option value="groq">Cloud — Groq (Whisper v3 Turbo)</option>
-                        <option value="gemini">Cloud — Google Gemini</option>
-                        <option value="custom_open_ai_compat">Custom OpenAI-Compatible URL</option>
+                        <option value="local_qwen3_asr">Local · Qwen3-ASR</option>
+                        <option value="local_whisper">Local · Whisper</option>
+                        <option value="open_ai">OpenAI</option>
+                        <option value="groq">Groq</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="custom_open_ai_compat">Custom Endpoint</option>
                       </select>
                     </div>
+
                     {(cfg.stt.backend === "local_qwen3_asr" ||
                       cfg.stt.backend === "local_whisper") && (
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Local Model</label>
+                      <div className="py-6 flex items-center justify-between gap-6">
+                        <div>
+                          <div className="text-sm font-medium text-[#F4F3F0]">Local Model</div>
+                          <div className="text-xs text-[#6E6E75] mt-0.5">
+                            Manage downloads in Local Models
+                          </div>
+                        </div>
                         <select
                           value={cfg.stt.local_model_id}
                           onChange={(e) =>
@@ -1250,186 +1200,187 @@ export default function App() {
                               stt: { ...cfg.stt, local_model_id: e.target.value },
                             })
                           }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
+                          className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                         >
-                          <option value="qwen3-asr-0.6b">qwen3-asr-0.6b (Fast · Windows & Android)</option>
-                          <option value="qwen3-asr-1.7b">qwen3-asr-1.7b (Max Accuracy)</option>
+                          <option value="qwen3-asr-0.6b">qwen3-asr-0.6b</option>
+                          <option value="qwen3-asr-1.7b">qwen3-asr-1.7b</option>
                         </select>
                       </div>
                     )}
-                  </div>
 
-                  {cfg.stt.backend === "open_ai" && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">OpenAI API Key</label>
-                        <input
-                          type="password"
-                          value={cfg.stt.openai.api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, openai: { ...cfg.stt.openai, api_key: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                    {cfg.stt.backend === "open_ai" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.stt.openai.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  openai: { ...cfg.stt.openai, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.stt.openai.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  openai: { ...cfg.stt.openai, model: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.stt.openai.model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, openai: { ...cfg.stt.openai, model: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
+                    )}
 
-                  {cfg.stt.backend === "groq" && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Groq API Key</label>
-                        <input
-                          type="password"
-                          value={cfg.stt.groq.api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, groq: { ...cfg.stt.groq, api_key: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                    {cfg.stt.backend === "groq" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Groq API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.stt.groq.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  groq: { ...cfg.stt.groq, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.stt.groq.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  groq: { ...cfg.stt.groq, model: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.stt.groq.model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, groq: { ...cfg.stt.groq, model: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
+                    )}
 
-                  {cfg.stt.backend === "gemini" && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Gemini API Key</label>
-                        <input
-                          type="password"
-                          value={cfg.stt.gemini_api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, gemini_api_key: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                    {cfg.stt.backend === "gemini" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Gemini API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.stt.gemini_api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: { ...cfg.stt, gemini_api_key: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.stt.gemini_model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: { ...cfg.stt, gemini_model: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.stt.gemini_model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, gemini_model: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
+                    )}
 
-                  {cfg.stt.backend === "custom_open_ai_compat" && (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Base URL</label>
-                        <input
-                          value={cfg.stt.custom.base_url}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, custom: { ...cfg.stt.custom, base_url: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                    {cfg.stt.backend === "custom_open_ai_compat" && (
+                      <div className="py-6 grid grid-cols-3 gap-3">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Base URL</label>
+                          <input
+                            value={cfg.stt.custom.base_url}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  custom: { ...cfg.stt.custom, base_url: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.stt.custom.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  custom: { ...cfg.stt.custom, model: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.stt.custom.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                stt: {
+                                  ...cfg.stt,
+                                  custom: { ...cfg.stt.custom, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.stt.custom.model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, custom: { ...cfg.stt.custom, model: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">API Key (optional)</label>
-                        <input
-                          type="password"
-                          value={cfg.stt.custom.api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              stt: { ...cfg.stt, custom: { ...cfg.stt.custom, api_key: e.target.value } },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
+                    )}
+                  </>
+                )}
 
-              {settingsPane === "translate" && (
-                <>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="text-base font-semibold text-white">Translation Engine</h2>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Multi-line screen OCR is automatically batched into a single fast request.
-                      </p>
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={cfg.translate.enabled}
-                        onChange={(e) =>
-                          updateConfig({
-                            ...cfg,
-                            translate: { ...cfg.translate, enabled: e.target.checked },
-                          })
-                        }
-                        className="accent-blue-500"
-                      />
-                      Enabled
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium">Backend</label>
+                {prefSection === "translate" && (
+                  <>
+                    <div className="pb-6 flex items-center justify-between gap-6">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Translation Engine</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">
+                          Batched multi-line translation with local LRU cache
+                        </div>
+                      </div>
                       <select
                         value={cfg.translate.backend}
                         onChange={(e) =>
@@ -1441,21 +1392,19 @@ export default function App() {
                             },
                           })
                         }
-                        className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
+                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
-                        <option value="local_llama_server">Local — Managed llama-server (Qwen3 GGUF)</option>
-                        <option value="custom_open_ai_compat">
-                          Custom Endpoint (Ollama / LM Studio / 9Router)
-                        </option>
-                        <option value="open_ai">Cloud — OpenAI</option>
-                        <option value="gemini">Cloud — Google Gemini</option>
-                        <option value="deep_l">Cloud — DeepL</option>
+                        <option value="local_llama_server">Local · llama-server (Qwen3)</option>
+                        <option value="custom_open_ai_compat">Custom (Ollama / LM Studio)</option>
+                        <option value="open_ai">OpenAI</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="deep_l">DeepL</option>
                       </select>
                     </div>
 
                     {cfg.translate.backend === "local_llama_server" && (
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Local Server URL</label>
+                      <div className="py-6">
+                        <label className="text-xs text-[#8B8B90]">Local Server URL</label>
                         <input
                           value={cfg.translate.local_server_url}
                           onChange={(e) =>
@@ -1464,198 +1413,192 @@ export default function App() {
                               translate: { ...cfg.translate, local_server_url: e.target.value },
                             })
                           }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
+                          className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num focus:outline-none"
                         />
                       </div>
                     )}
-                  </div>
 
-                  {cfg.translate.backend === "open_ai" && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">OpenAI API Key</label>
-                        <input
-                          type="password"
-                          value={cfg.translate.openai.api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: {
-                                ...cfg.translate,
-                                openai: { ...cfg.translate.openai, api_key: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                    {cfg.translate.backend === "custom_open_ai_compat" && (
+                      <div className="py-6 grid grid-cols-3 gap-3">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Base URL</label>
+                          <input
+                            value={cfg.translate.custom.base_url}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  custom: { ...cfg.translate.custom, base_url: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.translate.custom.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  custom: { ...cfg.translate.custom, model: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.translate.custom.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  custom: { ...cfg.translate.custom, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.translate.openai.model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: {
-                                ...cfg.translate,
-                                openai: { ...cfg.translate.openai, model: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {cfg.translate.backend === "gemini" && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Gemini API Key</label>
-                        <input
-                          type="password"
-                          value={cfg.translate.gemini_api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: { ...cfg.translate, gemini_api_key: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.translate.gemini_model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: { ...cfg.translate, gemini_model: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {cfg.translate.backend === "deep_l" && (
-                    <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-end">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">DeepL Auth Key</label>
-                        <input
-                          type="password"
-                          value={cfg.translate.deepl_api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: { ...cfg.translate, deepl_api_key: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <label className="flex items-center gap-2 text-xs text-slate-300 pb-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={cfg.translate.deepl_free_tier}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: { ...cfg.translate, deepl_free_tier: e.target.checked },
-                            })
-                          }
-                          className="accent-blue-500"
-                        />
-                        Free Tier API
-                      </label>
-                    </div>
-                  )}
-
-                  {cfg.translate.backend === "custom_open_ai_compat" && (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Base URL</label>
-                        <input
-                          value={cfg.translate.custom.base_url}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: {
-                                ...cfg.translate,
-                                custom: { ...cfg.translate.custom, base_url: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.translate.custom.model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: {
-                                ...cfg.translate,
-                                custom: { ...cfg.translate.custom, model: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">API Key (optional)</label>
-                        <input
-                          type="password"
-                          value={cfg.translate.custom.api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: {
-                                ...cfg.translate,
-                                custom: { ...cfg.translate.custom, api_key: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Live Connection Test */}
-                  <div className="pt-3 border-t border-[#1E2532] flex flex-wrap items-center gap-3">
-                    <button
-                      onClick={handleTestTranslator}
-                      disabled={testing}
-                      className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
-                    >
-                      {testing ? "Testing…" : "Test Connection"}
-                    </button>
-                    {testResult && (
-                      <span className="text-xs font-mono-num text-slate-300">{testResult}</span>
                     )}
-                  </div>
-                </>
-              )}
 
-              {settingsPane === "vision" && (
-                <>
-                  <div>
-                    <h2 className="text-base font-semibold text-white">Screen Vision & OCR</h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Use built-in Windows OCR for ~30ms speed or a Vision LLM for stylized fonts and
-                      vertical manga.
-                    </p>
-                  </div>
+                    {cfg.translate.backend === "open_ai" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">OpenAI API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.translate.openai.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  openai: { ...cfg.translate.openai, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.translate.openai.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  openai: { ...cfg.translate.openai, model: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium">Vision Engine</label>
+                    {cfg.translate.backend === "gemini" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Gemini API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.translate.gemini_api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: { ...cfg.translate, gemini_api_key: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.translate.gemini_model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: { ...cfg.translate, gemini_model: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {cfg.translate.backend === "deep_l" && (
+                      <div className="py-6 flex items-end gap-4">
+                        <div className="flex-1">
+                          <label className="text-xs text-[#8B8B90]">DeepL Auth Key</label>
+                          <input
+                            type="password"
+                            value={cfg.translate.deepl_api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: { ...cfg.translate, deepl_api_key: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-[#8B8B90] pb-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.translate.deepl_free_tier}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: { ...cfg.translate, deepl_free_tier: e.target.checked },
+                              })
+                            }
+                            className="accent-[#D95D39]"
+                          />
+                          Free Tier
+                        </label>
+                      </div>
+                    )}
+
+                    <div className="py-6 flex items-center gap-4">
+                      <button
+                        onClick={handleTestTranslator}
+                        disabled={testing}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                      >
+                        {testing ? "Testing…" : "Test Connection"}
+                      </button>
+                      {testResult && (
+                        <span className="text-xs font-mono-num text-[#9E9EA6]">{testResult}</span>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {prefSection === "vision" && (
+                  <>
+                    <div className="pb-6 flex items-center justify-between gap-6">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Vision Engine</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">
+                          Built-in Windows OCR (~30ms) or Vision LLM for stylized fonts
+                        </div>
+                      </div>
                       <select
                         value={cfg.vision.backend}
                         onChange={(e) =>
@@ -1664,183 +1607,178 @@ export default function App() {
                             vision: { ...cfg.vision, backend: e.target.value as VisionBackendKind },
                           })
                         }
-                        className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
+                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
-                        <option value="native_ocr">Native Windows OCR (Fastest)</option>
+                        <option value="native_ocr">Native Windows OCR</option>
                         <option value="vision_llm_open_ai_compat">Vision LLM (Local / Custom)</option>
-                        <option value="vision_llm_gemini">Cloud — Gemini Vision</option>
+                        <option value="vision_llm_gemini">Google Gemini Vision</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium">Poll Interval (ms)</label>
-                      <input
-                        type="number"
-                        value={cfg.vision.live_interval_ms}
-                        onChange={(e) =>
-                          updateConfig({
-                            ...cfg,
-                            vision: { ...cfg.vision, live_interval_ms: Number(e.target.value) },
-                          })
-                        }
-                        className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium">OCR Language</label>
-                      <select
-                        value={cfg.vision.ocr_language ?? "auto"}
-                        onChange={(e) =>
-                          updateConfig({
-                            ...cfg,
-                            vision: {
-                              ...cfg.vision,
-                              ocr_language: e.target.value === "auto" ? null : e.target.value,
-                            },
-                          })
-                        }
-                        className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                      >
-                        <option value="auto">System Default</option>
-                        {ocrLangs.map((tag) => (
-                          <option key={tag} value={tag}>
-                            {tag}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
 
-                  {cfg.vision.backend === "vision_llm_open_ai_compat" && (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="py-6 grid grid-cols-2 gap-4">
                       <div>
-                        <label className="text-xs text-slate-300 font-medium">VLM Base URL</label>
+                        <label className="text-xs text-[#8B8B90]">Poll Interval (ms)</label>
                         <input
-                          value={cfg.vision.vlm_custom.base_url}
+                          type="number"
+                          value={cfg.vision.live_interval_ms}
+                          onChange={(e) =>
+                            updateConfig({
+                              ...cfg,
+                              vision: { ...cfg.vision, live_interval_ms: Number(e.target.value) },
+                            })
+                          }
+                          className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-[#8B8B90]">Windows OCR Language</label>
+                        <select
+                          value={cfg.vision.ocr_language ?? "auto"}
                           onChange={(e) =>
                             updateConfig({
                               ...cfg,
                               vision: {
                                 ...cfg.vision,
-                                vlm_custom: { ...cfg.vision.vlm_custom, base_url: e.target.value },
+                                ocr_language: e.target.value === "auto" ? null : e.target.value,
                               },
                             })
                           }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">VLM Model</label>
-                        <input
-                          value={cfg.vision.vlm_custom.model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              vision: {
-                                ...cfg.vision,
-                                vlm_custom: { ...cfg.vision.vlm_custom, model: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">API Key (optional)</label>
-                        <input
-                          type="password"
-                          value={cfg.vision.vlm_custom.api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              vision: {
-                                ...cfg.vision,
-                                vlm_custom: { ...cfg.vision.vlm_custom, api_key: e.target.value },
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                          className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs"
+                        >
+                          <option value="auto">System Default</option>
+                          {ocrLangs.map((t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
-                  )}
 
-                  {cfg.vision.backend === "vision_llm_gemini" && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Gemini API Key</label>
-                        <input
-                          type="password"
-                          value={cfg.vision.gemini_api_key}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              vision: { ...cfg.vision, gemini_api_key: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
+                    {cfg.vision.backend === "vision_llm_open_ai_compat" && (
+                      <div className="py-6 grid grid-cols-3 gap-3">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">VLM Base URL</label>
+                          <input
+                            value={cfg.vision.vlm_custom.base_url}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                vision: {
+                                  ...cfg.vision,
+                                  vlm_custom: { ...cfg.vision.vlm_custom, base_url: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.vision.vlm_custom.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                vision: {
+                                  ...cfg.vision,
+                                  vlm_custom: { ...cfg.vision.vlm_custom, model: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.vision.vlm_custom.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                vision: {
+                                  ...cfg.vision,
+                                  vlm_custom: { ...cfg.vision.vlm_custom, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-xs text-slate-300 font-medium">Model</label>
-                        <input
-                          value={cfg.vision.gemini_model}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              vision: { ...cfg.vision, gemini_model: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
+                    )}
 
-              {settingsPane === "models" && (
-                <div className="space-y-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#1E2532]">
-                    <div>
-                      <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                        <Cpu className="w-4 h-4 text-blue-400" /> Local Offline Models
-                      </h2>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Server:{" "}
-                        <strong className="text-slate-200">
+                    {cfg.vision.backend === "vision_llm_gemini" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Gemini API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.vision.gemini_api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                vision: { ...cfg.vision, gemini_api_key: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.vision.gemini_model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                vision: { ...cfg.vision, gemini_model: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {prefSection === "models" && (
+                  <>
+                    <div className="pb-6 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Local llama-server</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">
                           {localServer?.running ? "Running" : "Stopped"}
-                        </strong>
-                        {localServer?.detected_external && (
-                          <> · Detected: {localServer.detected_external}</>
+                          {localServer?.detected_external
+                            ? ` · Detected ${localServer.detected_external}`
+                            : ""}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={llamaBinPath}
+                          onChange={(e) => setLlamaBinPath(e.target.value)}
+                          className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num focus:outline-none"
+                        />
+                        {localServer?.running ? (
+                          <button
+                            onClick={handleStopLocalServer}
+                            className="px-3 py-1.5 rounded-lg bg-[#222228] text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Stop size={12} weight="fill" /> Stop
+                          </button>
+                        ) : (
+                          <button
+                            onClick={handleStartLocalServer}
+                            className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Play size={12} weight="fill" /> Start
+                          </button>
                         )}
-                      </p>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        value={llamaBinPath}
-                        onChange={(e) => setLlamaBinPath(e.target.value)}
-                        placeholder="llama-server.exe"
-                        className="w-40 bg-[#0B0E14] border border-[#232B3A] rounded-lg px-2.5 py-1.5 text-xs font-mono-num"
-                      />
-                      {localServer?.running ? (
-                        <button
-                          onClick={handleStopLocalServer}
-                          className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
-                        >
-                          <Square className="w-3 h-3" /> Stop
-                        </button>
-                      ) : (
-                        <button
-                          onClick={handleStartLocalServer}
-                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
-                        >
-                          <Play className="w-3 h-3" /> Start Server
-                        </button>
-                      )}
-                    </div>
-                  </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                     {models.map((m) => {
                       const prog = dlProgress[m.entry.id];
                       const pct =
@@ -1848,79 +1786,59 @@ export default function App() {
                           ? Math.round((prog.downloaded_bytes / prog.total_bytes) * 100)
                           : null;
                       return (
-                        <div
-                          key={m.entry.id}
-                          className="rounded-xl border border-[#1E2532] bg-[#0B0E14] p-4 flex flex-col justify-between gap-3"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-sm text-white">{m.entry.name}</span>
-                              <span className="text-[11px] font-mono-num text-slate-400">
-                                ~{m.entry.approx_size_mb} MB
+                        <div key={m.entry.id} className="py-4 flex items-center justify-between gap-6">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2.5">
+                              <span className="text-sm font-medium text-[#F4F3F0]">
+                                {m.entry.name}
+                              </span>
+                              <span className="text-[11px] font-mono-num text-[#6E6E75]">
+                                {m.entry.approx_size_mb} MB
                               </span>
                             </div>
-                            <p className="text-xs text-slate-400">{m.entry.description}</p>
-                          </div>
-
-                          {prog && (
-                            <div className="space-y-1">
-                              <div className="text-[11px] text-blue-300 font-mono-num">
-                                {prog.file} ({prog.file_index}/{prog.total_files})
-                                {pct !== null ? ` · ${pct}%` : ""}
-                              </div>
-                              <div className="h-1.5 bg-[#1A2230] rounded-full overflow-hidden">
+                            <p className="text-xs text-[#6E6E75] mt-0.5 truncate">
+                              {m.entry.description}
+                            </p>
+                            {prog && (
+                              <div className="mt-2 h-[2px] w-48 bg-white/10 overflow-hidden">
                                 <div
-                                  className="h-full bg-blue-500 transition-all"
-                                  style={{ width: `${pct ?? 25}%` }}
+                                  className="h-full bg-[#D95D39] transition-all"
+                                  style={{ width: `${pct ?? 20}%` }}
                                 />
                               </div>
-                            </div>
-                          )}
-
-                          <div className="flex items-center justify-between">
-                            <span
-                              className={`text-xs ${
-                                m.installed ? "text-emerald-400 font-medium" : "text-slate-500"
-                              }`}
-                            >
-                              {m.installed ? "Installed" : "Not installed"}
-                            </span>
-                            {m.installed ? (
-                              <button
-                                onClick={() => handleDeleteModel(m.entry.id)}
-                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" /> Remove
-                              </button>
-                            ) : (
-                              <button
-                                onClick={() => handleDownloadModel(m.entry.id)}
-                                disabled={Boolean(prog)}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Download className="w-3.5 h-3.5" /> Download
-                              </button>
                             )}
                           </div>
+                          {m.installed ? (
+                            <button
+                              onClick={() => handleDeleteModel(m.entry.id)}
+                              className="text-xs text-[#8B8B90] hover:text-[#FCA5A5] flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <Trash size={14} /> Remove
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => handleDownloadModel(m.entry.id)}
+                              disabled={Boolean(prog)}
+                              className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              <DownloadSimple size={14} /> Download
+                            </button>
+                          )}
                         </div>
                       );
                     })}
-                  </div>
-                </div>
-              )}
+                  </>
+                )}
 
-              {settingsPane === "overlay" && (
-                <div className="space-y-5">
-                  <div>
-                    <h2 className="text-base font-semibold text-white">Overlay & Global Hotkeys</h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Transparent click-through translations floating cleanly over games and apps.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium">Overlay Mode</label>
+                {prefSection === "overlay" && (
+                  <>
+                    <div className="pb-6 flex items-center justify-between gap-6">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Display Mode</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">
+                          In-place screen boxes, bottom subtitle bar, or both
+                        </div>
+                      </div>
                       <select
                         value={cfg.overlay.mode}
                         onChange={(e) =>
@@ -1932,17 +1850,21 @@ export default function App() {
                             },
                           })
                         }
-                        className="mt-1.5 w-full bg-[#0B0E14] border border-[#232B3A] rounded-lg px-3 py-2 text-sm"
+                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
-                        <option value="both">In-Place Boxes + Subtitle Bar</option>
-                        <option value="in_place_boxes">In-Place Boxes Only</option>
-                        <option value="subtitle_bar">Subtitle Bar Only</option>
+                        <option value="both">Boxes + Subtitles</option>
+                        <option value="in_place_boxes">In-Place Boxes</option>
+                        <option value="subtitle_bar">Subtitle Bar</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="text-xs text-slate-300 font-medium font-mono-num">
-                        Font Size ({cfg.overlay.font_size_px}px)
-                      </label>
+
+                    <div className="py-6 flex items-center justify-between gap-6">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Overlay Font Size</div>
+                        <div className="text-xs font-mono-num text-[#6E6E75] mt-0.5">
+                          {cfg.overlay.font_size_px}px
+                        </div>
+                      </div>
                       <input
                         type="range"
                         min={12}
@@ -1954,54 +1876,58 @@ export default function App() {
                             overlay: { ...cfg.overlay, font_size_px: Number(e.target.value) },
                           })
                         }
-                        className="mt-3 w-full accent-blue-500"
+                        className="w-44 accent-[#D95D39]"
                       />
                     </div>
-                  </div>
 
-                  <div className="space-y-2.5">
-                    <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={cfg.overlay.click_through}
-                        onChange={(e) =>
-                          updateConfig({
-                            ...cfg,
-                            overlay: { ...cfg.overlay, click_through: e.target.checked },
-                          })
-                        }
-                        className="accent-blue-500"
-                      />
-                      Click-through mode (mouse clicks pass through to the target app)
-                    </label>
-                    <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={cfg.overlay.exclude_from_capture}
-                        onChange={(e) =>
-                          updateConfig({
-                            ...cfg,
-                            overlay: { ...cfg.overlay, exclude_from_capture: e.target.checked },
-                          })
-                        }
-                        className="accent-blue-500"
-                      />
-                      Exclude overlay from screen capture (WDA_EXCLUDEFROMCAPTURE)
-                    </label>
-                  </div>
+                    <div className="py-6 space-y-3">
+                      <label className="flex items-center justify-between text-xs text-[#E4E3DF] cursor-pointer">
+                        <span>Click-through overlay (pass clicks to target app)</span>
+                        <input
+                          type="checkbox"
+                          checked={cfg.overlay.click_through}
+                          onChange={(e) =>
+                            updateConfig({
+                              ...cfg,
+                              overlay: { ...cfg.overlay, click_through: e.target.checked },
+                            })
+                          }
+                          className="accent-[#D95D39]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-xs text-[#E4E3DF] cursor-pointer">
+                        <span>Exclude overlay from capture (WDA_EXCLUDEFROMCAPTURE)</span>
+                        <input
+                          type="checkbox"
+                          checked={cfg.overlay.exclude_from_capture}
+                          onChange={(e) =>
+                            updateConfig({
+                              ...cfg,
+                              overlay: { ...cfg.overlay, exclude_from_capture: e.target.checked },
+                            })
+                          }
+                          className="accent-[#D95D39]"
+                        />
+                      </label>
+                    </div>
 
-                  <div className="pt-4 border-t border-[#1E2532] grid grid-cols-2 gap-3 text-xs">
-                    <div className="flex items-center justify-between bg-[#0B0E14] border border-[#1E2532] rounded-lg px-3 py-2">
-                      <span className="text-slate-400">Snip Isolated Target</span>
-                      <kbd className="font-mono-num text-blue-400">{cfg.hotkeys.snip_translate}</kbd>
+                    <div className="py-6 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#8B8B90]">Snip Isolated Target</span>
+                        <kbd className="font-mono-num text-[#E4E3DF]">
+                          {cfg.hotkeys.snip_translate}
+                        </kbd>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#8B8B90]">Toggle Overlay</span>
+                        <kbd className="font-mono-num text-[#E4E3DF]">
+                          {cfg.hotkeys.toggle_overlay}
+                        </kbd>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between bg-[#0B0E14] border border-[#1E2532] rounded-lg px-3 py-2">
-                      <span className="text-slate-400">Toggle Overlay</span>
-                      <kbd className="font-mono-num text-blue-400">{cfg.hotkeys.toggle_overlay}</kbd>
-                    </div>
-                  </div>
-                </div>
-              )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}
