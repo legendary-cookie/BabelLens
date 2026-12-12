@@ -239,19 +239,34 @@ impl Pipeline {
     }
 
     /// Process a transcript produced externally (e.g. Android native SpeechRecognizer)
-    /// with language detection, optional auto-speaker routing, and non-fatal translation.
+    /// with language detection, optional auto-speaker routing, optional pre-translated text (Android ML Kit),
+    /// and non-fatal translation fallback.
     pub async fn process_external_transcript(
         &self,
         text: &str,
         conversation_mode: bool,
         provider_name: &str,
+        pre_translated: Option<String>,
+        pre_translate_provider: Option<String>,
     ) -> Result<Option<FeedItem>> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Ok(None);
         }
         let cfg = self.config().await;
-        let detected_code = crate::lang::detect_language(trimmed).map(|d| d.code.to_string());
+        let explicit_src = if !conversation_mode
+            && !cfg.source_language.is_empty()
+            && cfg.source_language != "auto"
+        {
+            Some(crate::lang::normalize_lang_code(&cfg.source_language))
+        } else {
+            None
+        };
+        let detected_code = if let Some(ref forced) = explicit_src {
+            Some(forced.clone())
+        } else {
+            crate::lang::detect_language(trimmed).map(|d| d.code.to_string())
+        };
         let detected_display = detected_code
             .as_deref()
             .map(crate::lang::language_display_name);
@@ -275,10 +290,20 @@ impl Pipeline {
         let (speaker_label, src_hint, target_lang) = resolve_speaker_routing(&cfg, speaker);
         let t_tr = Instant::now();
         let mut cache_hits = 0usize;
-        let (translation, translate_provider) = if cfg.translate.enabled {
+        let (translation, translate_provider) = if let Some(pre) = pre_translated {
+            (
+                Some(pre),
+                pre_translate_provider.or_else(|| Some("android-mlkit".to_string())),
+            )
+        } else if cfg.translate.enabled
+            && cfg.translate.backend != crate::config::TranslateBackendKind::AndroidMlKit
+        {
             match self.get_translate_provider(&cfg).await {
                 Ok(tr) => {
-                    let src = detected_code.as_deref().unwrap_or(src_hint.as_str());
+                    let src = explicit_src
+                        .as_deref()
+                        .or(detected_code.as_deref())
+                        .unwrap_or(src_hint.as_str());
                     match self.translate_with(tr.as_ref(), trimmed, src, &target_lang).await {
                         Ok((translated, prov, cached)) => {
                             if cached {
@@ -465,12 +490,20 @@ impl Pipeline {
             return Ok(None);
         }
 
-        // Always detect language (from STT metadata or fast local text detector) so UI shows what language was spoken!
-        let detected_code = seg
-            .detected_language
-            .as_deref()
-            .map(crate::lang::normalize_lang_code)
-            .or_else(|| crate::lang::detect_language(&seg.text).map(|d| d.code.to_string()));
+        // Respect the user's explicitly selected source language; ONLY run Auto Detect when source is "auto"!
+        let explicit_src = if !src_hint.is_empty() && src_hint != "auto" {
+            Some(crate::lang::normalize_lang_code(&src_hint))
+        } else {
+            None
+        };
+        let detected_code = if let Some(ref forced) = explicit_src {
+            Some(forced.clone())
+        } else {
+            seg.detected_language
+                .as_deref()
+                .map(crate::lang::normalize_lang_code)
+                .or_else(|| crate::lang::detect_language(&seg.text).map(|d| d.code.to_string()))
+        };
         let detected_display = detected_code
             .as_deref()
             .map(crate::lang::language_display_name);
@@ -478,7 +511,10 @@ impl Pipeline {
         let t_tr = Instant::now();
         let mut cache_hits = 0usize;
         let (translation, translate_provider) = if let Some(tr) = translator {
-            let src = detected_code.as_deref().unwrap_or(src_hint.as_str());
+            let src = explicit_src
+                .as_deref()
+                .or(detected_code.as_deref())
+                .unwrap_or("auto");
             match self.translate_with(tr, &seg.text, src, &target_lang).await {
                 Ok((translated, prov, cached)) => {
                     if cached {

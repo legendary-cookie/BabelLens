@@ -32,6 +32,10 @@ import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -280,6 +284,19 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    private fun notifyJsTranslateRes(reqId: String, translated: String?, err: String?) {
+        val wv = hostWebView ?: return
+        val idQ = JSONObject.quote(reqId)
+        val trQ = if (translated != null) JSONObject.quote(translated) else "null"
+        val erQ = if (err != null) JSONObject.quote(err) else "null"
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__BABEL_ANDROID_TRANSLATE_RES__ && window.__BABEL_ANDROID_TRANSLATE_RES__($idQ,$trQ,$erQ);",
+                null
+            )
+        }
+    }
+
     private fun startNativeSpeechInternal(langTag: String, mode: String): Boolean {
         if (!hasRecordAudioPermission()) return false
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return false
@@ -478,6 +495,38 @@ class MainActivity : TauriActivity() {
             runOnUiThread {
                 try { tts?.stop() } catch (_: Throwable) {}
             }
+        }
+
+        @JavascriptInterface
+        fun translateOnDevice(reqId: String, text: String, srcLang: String, dstLang: String) {
+            val src = TranslateLanguage.fromLanguageTag(srcLang.ifBlank { "en" }) ?: TranslateLanguage.ENGLISH
+            val dst = TranslateLanguage.fromLanguageTag(dstLang.ifBlank { "en" }) ?: TranslateLanguage.ENGLISH
+            if (src == dst || text.isBlank()) {
+                notifyJsTranslateRes(reqId, text, null)
+                return
+            }
+            val opts = TranslatorOptions.Builder()
+                .setSourceLanguage(src)
+                .setTargetLanguage(dst)
+                .build()
+            val client = Translation.getClient(opts)
+            val conds = DownloadConditions.Builder().build()
+            client.downloadModelIfNeeded(conds)
+                .addOnSuccessListener {
+                    client.translate(text)
+                        .addOnSuccessListener { translated ->
+                            notifyJsTranslateRes(reqId, translated, null)
+                            client.close()
+                        }
+                        .addOnFailureListener { e ->
+                            notifyJsTranslateRes(reqId, null, e.message ?: "ML Kit translate failed")
+                            client.close()
+                        }
+                }
+                .addOnFailureListener { e ->
+                    notifyJsTranslateRes(reqId, null, e.message ?: "ML Kit model download failed")
+                    client.close()
+                }
         }
 
         @JavascriptInterface

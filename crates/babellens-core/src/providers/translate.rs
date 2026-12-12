@@ -552,6 +552,9 @@ pub fn build_translate_provider(cfg: &AppConfig) -> Result<Box<dyn TranslateProv
                 cfg.translate.system_prompt.clone(),
             )?))
         }
+        TranslateBackendKind::AndroidMlKit => Err(BabelError::FeatureDisabled(
+            "Android ML Kit on-device translation runs natively on Android".into(),
+        )),
         TranslateBackendKind::DeepSeek => Ok(Box::new(OpenAiCompatTranslator::new(
             format!("deepseek:{}", cfg.translate.deepseek.model),
             cfg.translate.deepseek.clone(),

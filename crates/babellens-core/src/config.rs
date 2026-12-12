@@ -13,6 +13,7 @@ use crate::types::{AudioSourceTarget, SpeakerRole, VisualTarget};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub ui_language: String,     // UI display language ("en", "zh", "es", "fr", "ru", "ar", "ja", "ko", "de", "pt", "id", "vi")
     pub source_language: String, // "auto" or ISO-639-1 code
     pub target_language: String, // e.g. "en", "zh", "ja", "es"
     pub stt: SttConfig,
@@ -30,6 +31,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            ui_language: "en".to_string(),
             source_language: "auto".to_string(),
             target_language: "en".to_string(),
             stt: SttConfig::default(),
@@ -134,6 +136,7 @@ impl Default for SttConfig {
 #[serde(rename_all = "snake_case")]
 pub enum TranslateBackendKind {
     LocalLlamaServer,
+    AndroidMlKit,
     DeepSeek,
     OpenAi,
     Gemini,
@@ -160,9 +163,14 @@ pub struct TranslateConfig {
 
 impl Default for TranslateConfig {
     fn default() -> Self {
+        #[cfg(target_os = "android")]
+        let default_backend = TranslateBackendKind::AndroidMlKit;
+        #[cfg(not(target_os = "android"))]
+        let default_backend = TranslateBackendKind::LocalLlamaServer;
+
         Self {
             enabled: true,
-            backend: TranslateBackendKind::LocalLlamaServer,
+            backend: default_backend,
             local_model_id: "qwen3-0.6b-q4_k_m".to_string(),
             local_server_url: "http://127.0.0.1:18421/v1".to_string(),
             system_prompt: "You are a precise real-time translator. Translate the user's text into the requested target language naturally and concisely. Output ONLY the translation with no commentary or quotes.".to_string(),

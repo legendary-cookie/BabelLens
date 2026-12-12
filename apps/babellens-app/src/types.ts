@@ -76,6 +76,7 @@ export type SttBackendKind =
 
 export type TranslateBackendKind =
   | "local_llama_server"
+  | "android_ml_kit"
   | "deep_seek"
   | "open_ai"
   | "gemini"
@@ -91,6 +92,7 @@ export type VisionBackendKind =
 export type OverlayMode = "subtitle_bar" | "in_place_boxes" | "both";
 
 export interface AppConfig {
+  ui_language: string;
   source_language: string;
   target_language: string;
   stt: {

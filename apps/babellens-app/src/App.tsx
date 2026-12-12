@@ -23,6 +23,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { LanguagePicker } from "./components/LanguagePicker";
+import { UI_LANGUAGES, createTranslator } from "./i18n";
 import type {
   AppConfig,
   DownloadProgress,
@@ -52,6 +53,7 @@ declare global {
       openAppSettings?: () => void;
       speak?: (text: string, langCode: string, rate: number) => void;
       stopSpeaking?: () => void;
+      translateOnDevice?: (reqId: string, text: string, srcLang: string, dstLang: string) => void;
       startNativeSpeech?: (langTag: string, mode: string) => string;
       stopNativeSpeech?: () => void;
       startMicCapture?: (mode: string) => string;
@@ -65,6 +67,11 @@ declare global {
     __BABEL_ANDROID_PCM__?: (b64: string) => void;
     __BABEL_ANDROID_MIC_STATE__?: (state: string, mode: string) => void;
     __BABEL_ANDROID_TRANSCRIPT__?: (text: string, mode: string) => void;
+    __BABEL_ANDROID_TRANSLATE_RES__?: (
+      reqId: string,
+      translated: string | null,
+      err: string | null
+    ) => void;
     __BABEL_ANDROID_OCR__?: (json: string, width: number, height: number) => void;
     __BABEL_ANDROID_OCR_ERR__?: (err: string) => void;
   }
@@ -73,6 +80,7 @@ declare global {
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const PREVIEW_CONFIG: AppConfig = {
+  ui_language: "en",
   source_language: "auto",
   target_language: "en",
   stt: {
@@ -419,18 +427,70 @@ export default function App() {
         notify("err", "Could not initialize Android microphone.");
       }
     };
+    const pendingAndroidTr = new Map<string, (val: string | null) => void>();
+    window.__BABEL_ANDROID_TRANSLATE_RES__ = (
+      reqId: string,
+      translated: string | null,
+      err: string | null
+    ) => {
+      const resolve = pendingAndroidTr.get(reqId);
+      pendingAndroidTr.delete(reqId);
+      if (err) notify("err", `Android ML Kit Translate: ${err}`);
+      resolve?.(translated);
+    };
+
+    const translateWithAndroidMlKit = (
+      text: string,
+      srcLang: string,
+      dstLang: string
+    ): Promise<string | null> =>
+      new Promise((resolve) => {
+        if (!window.BabelAndroid?.translateOnDevice) {
+          resolve(null);
+          return;
+        }
+        const id = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        pendingAndroidTr.set(id, resolve);
+        window.BabelAndroid.translateOnDevice(id, text, srcLang, dstLang);
+        setTimeout(() => {
+          if (pendingAndroidTr.has(id)) {
+            pendingAndroidTr.delete(id);
+            resolve(null);
+          }
+        }, 12000);
+      });
+
     window.__BABEL_ANDROID_TRANSCRIPT__ = (text: string, mode: string) => {
-      invoke<FeedItem | null>("submit_mobile_transcript", {
-        text,
-        conversationMode: mode === "conversation",
-      })
-        .then((item) => {
+      const isConv = mode === "conversation";
+      setCfg((cur) => {
+        const useMlKit =
+          cur?.translate.enabled && cur?.translate.backend === "android_ml_kit";
+        const src = isConv
+          ? cur?.conversation.person1_language || "en"
+          : cur?.source_language && cur.source_language !== "auto"
+            ? cur.source_language
+            : "en";
+        const dst = isConv
+          ? cur?.conversation.person2_language || "en"
+          : cur?.target_language || "en";
+
+        const run = async () => {
+          const preTranslated = useMlKit
+            ? await translateWithAndroidMlKit(text, src, dst)
+            : null;
+          const item = await invoke<FeedItem | null>("submit_mobile_transcript", {
+            text,
+            conversationMode: isConv,
+            preTranslated,
+          });
           if (item && item.modality === "speech" && window.BabelAndroid?.hasOverlayPermission?.()) {
             const sub = item.translation || item.transcript;
             if (sub) window.BabelAndroid.showOverlaySubtitle?.(sub);
           }
-        })
-        .catch((e) => notify("err", String(e)));
+        };
+        run().catch((e) => notify("err", String(e)));
+        return cur;
+      });
     };
 
     window.__BABEL_ANDROID_OCR__ = (json: string, width: number, height: number) => {
@@ -458,6 +518,7 @@ export default function App() {
       delete window.__BABEL_ANDROID_PCM__;
       delete window.__BABEL_ANDROID_MIC_STATE__;
       delete window.__BABEL_ANDROID_TRANSCRIPT__;
+      delete window.__BABEL_ANDROID_TRANSLATE_RES__;
       delete window.__BABEL_ANDROID_OCR__;
       delete window.__BABEL_ANDROID_OCR_ERR__;
     };
@@ -831,9 +892,13 @@ export default function App() {
 
   const isListenActive = status.audio_running && !status.conversation_running;
   const isAndroid = status.platform === "android";
+  const { t, isRtl } = createTranslator(cfg.ui_language);
 
   return (
-    <div className="flex flex-col md:flex-row h-[100dvh] bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none">
+    <div
+      dir={isRtl ? "rtl" : "ltr"}
+      className="flex flex-col md:flex-row h-[100dvh] bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none"
+    >
       {/* Mobile Top Safe-Area Brand Strip */}
       <div className="md:hidden shrink-0 bg-[#0F0F11] border-b border-white/[0.06] px-4 pt-[max(env(safe-area-inset-top),32px)] pb-2.5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -881,10 +946,10 @@ export default function App() {
           <nav className="space-y-0.5 w-full">
             {(
               [
-                { id: "listen", label: "Listen", icon: Headphones },
-                { id: "conversation", label: "Conversation", icon: ChatsCircle },
-                { id: "lens", label: "Lens", icon: Aperture },
-                { id: "preferences", label: "Preferences", icon: SlidersHorizontal },
+                { id: "listen", label: t("listen"), icon: Headphones },
+                { id: "conversation", label: t("conversation"), icon: ChatsCircle },
+                { id: "lens", label: t("lens"), icon: Aperture },
+                { id: "preferences", label: t("preferences"), icon: SlidersHorizontal },
               ] as const
             ).map(({ id, label, icon: Icon }) => {
               const active = view === id;
@@ -1853,11 +1918,11 @@ export default function App() {
             <header className="h-12 md:h-14 shrink-0 px-3 md:px-8 border-b border-white/[0.06] flex items-center gap-4 md:gap-6 overflow-x-auto whitespace-nowrap">
               {(
                 [
-                  { id: "speech", label: "Transcript" },
-                  { id: "translate", label: "Translate" },
-                  { id: "vision", label: "Vision" },
-                  { id: "models", label: "Models" },
-                  { id: "overlay", label: "Overlay" },
+                  { id: "speech", label: t("transcriptTab") },
+                  { id: "translate", label: t("translateTab") },
+                  { id: "vision", label: t("visionTab") },
+                  { id: "models", label: t("modelsTab") },
+                  { id: "overlay", label: t("overlayTab") },
                 ] as const
               ).map(({ id, label }) => (
                 <button
@@ -1880,7 +1945,25 @@ export default function App() {
                   <>
                     <div className="pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Transcript Model</div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">{t("uiLanguage")}</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">{t("uiLanguageDesc")}</div>
+                      </div>
+                      <select
+                        value={cfg.ui_language || "en"}
+                        onChange={(e) => updateConfig({ ...cfg, ui_language: e.target.value })}
+                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                      >
+                        {UI_LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">{t("transcriptModel")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           Local Qwen3-ASR (offline) or cloud/custom transcription endpoint
                         </div>
@@ -2143,6 +2226,11 @@ export default function App() {
                         }
                         className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
+                        {isAndroid && (
+                          <option value="android_ml_kit">
+                            Offline Android ML Kit (59 Languages · Free)
+                          </option>
+                        )}
                         <option value="local_llama_server">Local · llama-server (HY-MT1.5 / Qwen3)</option>
                         <option value="deep_seek">DeepSeek (Fast & Low Cost)</option>
                         <option value="custom_open_ai_compat">Custom (Ollama / LM Studio)</option>
@@ -3049,10 +3137,10 @@ export default function App() {
       <nav className="md:hidden shrink-0 bg-[#0F0F11] border-t border-white/[0.06] px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom),14px)] grid grid-cols-4 gap-1">
         {(
           [
-            { id: "listen", label: "Listen", icon: Headphones },
-            { id: "conversation", label: "Chat", icon: ChatsCircle },
-            { id: "lens", label: "Lens", icon: Aperture },
-            { id: "preferences", label: "Prefs", icon: SlidersHorizontal },
+            { id: "listen", label: t("listen"), icon: Headphones },
+            { id: "conversation", label: t("chat"), icon: ChatsCircle },
+            { id: "lens", label: t("lens"), icon: Aperture },
+            { id: "preferences", label: t("prefs"), icon: SlidersHorizontal },
           ] as const
         ).map(({ id, label, icon: Icon }) => {
           const active = view === id;

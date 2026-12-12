@@ -897,10 +897,17 @@ async fn submit_mobile_transcript(
     state: State<'_, RuntimeState>,
     text: String,
     conversation_mode: bool,
+    pre_translated: Option<String>,
 ) -> Result<Option<FeedItem>, String> {
     state
         .pipeline
-        .process_external_transcript(&text, conversation_mode, "android-speech")
+        .process_external_transcript(
+            &text,
+            conversation_mode,
+            "android-speech",
+            pre_translated,
+            Some("android-mlkit".to_string()),
+        )
         .await
         .map_err(|e| e.to_string())
 }
@@ -1138,12 +1145,20 @@ pub fn run() {
     let mut initial_cfg = AppConfig::load_from_path(&config_path).unwrap_or_default();
     #[cfg(target_os = "android")]
     {
-        // Local sherpa-onnx is desktop-only; auto-migrate saved Android configs to built-in Android SpeechRecognizer.
+        // Auto-migrate saved Android configs away from desktop-only local_qwen3_asr / local_llama_server.
+        let mut migrated = false;
         if matches!(
             initial_cfg.stt.backend,
             SttBackendKind::LocalQwen3Asr | SttBackendKind::LocalWhisper
         ) {
             initial_cfg.stt.backend = SttBackendKind::AndroidNativeSpeech;
+            migrated = true;
+        }
+        if initial_cfg.translate.backend == TranslateBackendKind::LocalLlamaServer {
+            initial_cfg.translate.backend = TranslateBackendKind::AndroidMlKit;
+            migrated = true;
+        }
+        if migrated {
             let _ = initial_cfg.save_to_path(&config_path);
         }
     }
