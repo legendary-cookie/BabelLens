@@ -70,6 +70,7 @@ async fn save_config(
         .save_to_path(&state.config_path)
         .map_err(|e| e.to_string())?;
     state.pipeline.update_config(config.clone()).await;
+    apply_main_window_settings(&app, &config);
     apply_overlay_settings(&app, &config);
     Ok(())
 }
@@ -889,6 +890,142 @@ async fn toggle_overlay(
     }
 }
 
+#[tauri::command]
+async fn submit_mobile_ocr_blocks(
+    state: State<'_, RuntimeState>,
+    blocks_json: String,
+    width: u32,
+    height: u32,
+) -> Result<Option<FeedItem>, String> {
+    #[derive(serde::Deserialize)]
+    struct RawMobileBlock {
+        text: String,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+    let raw: Vec<RawMobileBlock> =
+        serde_json::from_str(&blocks_json).map_err(|e| format!("invalid OCR JSON: {e}"))?;
+    let blocks: Vec<babellens_core::OcrTextBlock> = raw
+        .into_iter()
+        .filter(|b| !b.text.trim().is_empty())
+        .map(|b| babellens_core::OcrTextBlock {
+            text: b.text,
+            translated_text: None,
+            bounds: babellens_core::NormalizedRect {
+                x: b.x,
+                y: b.y,
+                width: b.width,
+                height: b.height,
+            },
+            confidence: None,
+        })
+        .collect();
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+    state
+        .pipeline
+        .process_ocr_blocks(
+            blocks,
+            width.max(1),
+            height.max(1),
+            "android-mlkit",
+            None,
+            0,
+            0,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn apply_main_window_settings(app: &AppHandle, cfg: &AppConfig) {
+    #[cfg(desktop)]
+    {
+        let Some(win) = app.get_webview_window("main") else {
+            return;
+        };
+        let _ = win.set_always_on_top(cfg.window.always_on_top);
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            let _ = babellens_capture_win::overlay::configure_main_window(
+                hwnd.0 as isize,
+                cfg.window.hide_from_capture,
+                cfg.window.opacity,
+            );
+        }
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, cfg);
+    }
+}
+
+#[cfg(desktop)]
+fn setup_desktop_tray(app: &AppHandle) {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let Ok(show_i) = MenuItem::with_id(app, "tray_show", "Show BabelLens", true, None::<&str>)
+    else {
+        return;
+    };
+    let Ok(ovl_i) = MenuItem::with_id(app, "tray_overlay", "Toggle Overlay", true, None::<&str>)
+    else {
+        return;
+    };
+    let Ok(quit_i) = MenuItem::with_id(app, "tray_quit", "Quit BabelLens", true, None::<&str>)
+    else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(app, &[&show_i, &ovl_i, &quit_i]) else {
+        return;
+    };
+
+    let mut builder = TrayIconBuilder::with_id("babellens-tray")
+        .menu(&menu)
+        .tooltip("BabelLens")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_show" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            "tray_overlay" => {
+                let _ = app.emit("hotkey-triggered", "toggle_overlay");
+            }
+            "tray_quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    if let Err(e) = builder.build(app) {
+        warn!("Could not initialize system tray icon: {e}");
+    }
+}
+
 fn apply_overlay_settings(app: &AppHandle, cfg: &AppConfig) {
     #[cfg(desktop)]
     {
@@ -1053,7 +1190,28 @@ pub fn run() {
                 }
             }
 
+            apply_main_window_settings(&app_handle, &initial_cfg);
             apply_overlay_settings(&app_handle, &initial_cfg);
+
+            #[cfg(desktop)]
+            {
+                setup_desktop_tray(&app_handle);
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let pipe_for_close = pipeline.clone();
+                    let win_for_close = main_win.clone();
+                    main_win.on_window_event(move |event| {
+                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            let close_to_tray = tauri::async_runtime::block_on(async {
+                                pipe_for_close.config().await.window.close_to_tray
+                            });
+                            if close_to_tray {
+                                api.prevent_close();
+                                let _ = win_for_close.hide();
+                            }
+                        }
+                    });
+                }
+            }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             register_desktop_shortcuts(&app_handle, &initial_cfg);
@@ -1138,6 +1296,7 @@ pub fn run() {
             start_conversation,
             stop_conversation,
             capture_once,
+            submit_mobile_ocr_blocks,
             start_live_vision,
             stop_live_vision,
             list_models,

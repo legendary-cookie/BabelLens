@@ -2,21 +2,33 @@ package io.babellens.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.ImageReader
 import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Base64
+import android.util.DisplayMetrics
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -24,6 +36,7 @@ class MainActivity : TauriActivity() {
 
     companion object {
         private const val REQ_RECORD_AUDIO = 1001
+        private const val REQ_MEDIA_PROJECTION = 1002
         private const val SAMPLE_RATE = 16000
     }
 
@@ -33,6 +46,7 @@ class MainActivity : TauriActivity() {
     private var recording = false
     private var captureThread: Thread? = null
     private var pendingStartMode: String? = null
+    private var pendingOcrScript: String = "latin"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -70,6 +84,103 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                notifyJsOcrError("Screen capture permission denied")
+                return
+            }
+            // Android 14+ requires the mediaProjection foreground service to be active first.
+            val svcIntent = Intent(this, BabelCaptureService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svcIntent)
+            } else {
+                startService(svcIntent)
+            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                captureOneFrameWithProjection(resultCode, data, pendingOcrScript)
+            }, 250)
+        }
+    }
+
+    private fun captureOneFrameWithProjection(resultCode: Int, data: Intent, script: String) {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection: MediaProjection = try {
+            mgr.getMediaProjection(resultCode, data)
+        } catch (t: Throwable) {
+            notifyJsOcrError("Could not start MediaProjection: ${t.message}")
+            return
+        } ?: run {
+            notifyJsOcrError("MediaProjection returned null")
+            return
+        }
+
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(dm)
+        val width = dm.widthPixels.coerceAtLeast(320)
+        val height = dm.heightPixels.coerceAtLeast(320)
+        val density = dm.densityDpi.coerceAtLeast(160)
+
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val vdisplay = projection.createVirtualDisplay(
+            "BabelLensCapture",
+            width,
+            height,
+            density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            null
+        )
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                val image = reader.acquireLatestImage()
+                if (image == null) {
+                    notifyJsOcrError("No screen frame available yet")
+                    return@postDelayed
+                }
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
+                val padded = Bitmap.createBitmap(
+                    width + rowPadding / pixelStride,
+                    height,
+                    Bitmap.Config.ARGB_8888
+                )
+                padded.copyPixelsFromBuffer(buffer)
+                image.close()
+
+                val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
+                if (cropped !== padded) padded.recycle()
+
+                BabelCaptureService.recognizeBitmap(
+                    cropped,
+                    script,
+                    onResult = { json ->
+                        cropped.recycle()
+                        notifyJsOcrResult(json, width, height)
+                    },
+                    onError = { err ->
+                        cropped.recycle()
+                        notifyJsOcrError(err)
+                    }
+                )
+            } catch (t: Throwable) {
+                notifyJsOcrError("Screen capture error: ${t.message}")
+            } finally {
+                try { vdisplay?.release() } catch (_: Throwable) {}
+                try { reader.close() } catch (_: Throwable) {}
+                try { projection.stop() } catch (_: Throwable) {}
+            }
+        }, 300)
+    }
+
     private fun hasRecordAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             this,
@@ -82,6 +193,28 @@ class MainActivity : TauriActivity() {
         wv.post {
             wv.evaluateJavascript(
                 "window.__BABEL_ANDROID_MIC_STATE__ && window.__BABEL_ANDROID_MIC_STATE__('$state','$mode');",
+                null
+            )
+        }
+    }
+
+    private fun notifyJsOcrResult(json: String, width: Int, height: Int) {
+        val wv = hostWebView ?: return
+        val escaped = JSONObject.quote(json)
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__BABEL_ANDROID_OCR__ && window.__BABEL_ANDROID_OCR__($escaped,$width,$height);",
+                null
+            )
+        }
+    }
+
+    private fun notifyJsOcrError(err: String) {
+        val wv = hostWebView ?: return
+        val escaped = JSONObject.quote(err)
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__BABEL_ANDROID_OCR_ERR__ && window.__BABEL_ANDROID_OCR_ERR__($escaped);",
                 null
             )
         }
@@ -172,9 +305,7 @@ class MainActivity : TauriActivity() {
 
     inner class BabelAndroidBridge {
         @JavascriptInterface
-        fun hasAudioPermission(): Boolean {
-            return hasRecordAudioPermission()
-        }
+        fun hasAudioPermission(): Boolean = hasRecordAudioPermission()
 
         @JavascriptInterface
         fun requestAudioPermission() {
@@ -209,9 +340,17 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
-        fun hasOverlayPermission(): Boolean {
-            return Settings.canDrawOverlays(this@MainActivity)
+        @Suppress("DEPRECATION")
+        fun captureScreenOnce(script: String) {
+            pendingOcrScript = script.ifBlank { "latin" }
+            runOnUiThread {
+                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+            }
         }
+
+        @JavascriptInterface
+        fun hasOverlayPermission(): Boolean = Settings.canDrawOverlays(this@MainActivity)
 
         @JavascriptInterface
         fun requestOverlayPermission() {

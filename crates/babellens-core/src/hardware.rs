@@ -12,6 +12,8 @@ pub struct HardwareSpecs {
     pub ai_budget_mb: u64,
     pub cpu_cores: usize,
     pub free_disk_mb: u64,
+    pub gpu_name: Option<String>,
+    pub gpu_vram_mb: u64,
     pub platform: String,
 }
 
@@ -75,6 +77,8 @@ pub fn detect_hardware_specs(models_dir: &Path) -> HardwareSpecs {
         "linux".to_string()
     };
 
+    let (gpu_name, gpu_vram_mb) = detect_gpu();
+
     HardwareSpecs {
         total_ram_mb,
         available_ram_mb,
@@ -82,6 +86,8 @@ pub fn detect_hardware_specs(models_dir: &Path) -> HardwareSpecs {
         ai_budget_mb,
         cpu_cores,
         free_disk_mb,
+        gpu_name,
+        gpu_vram_mb,
         platform,
     }
 }
@@ -100,7 +106,11 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
         "qwen3-0.6b-q4_k_m".to_string(),
     ];
 
+    // Keep the recommended stack fast and unobtrusive so normal use (games, browser, calls) stays smooth.
+    // Only recommend the heavier 1.7B ASR model when a dedicated GPU (>= 8 GB VRAM) is present alongside 28 GB+ RAM.
+    let has_strong_gpu = specs.gpu_vram_mb >= 7_500;
     let (tier, tier_label, recommended_model_ids, estimated_ram_mb, reason) = if !is_mobile
+        && has_strong_gpu
         && specs.total_ram_mb >= 28_000
         && specs.ai_budget_mb >= 4_800
         && specs.cpu_cores >= 8
@@ -108,7 +118,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
     {
         (
             RecommendationTier::High,
-            "High-Accuracy Offline".to_string(),
+            "Fast High-Accuracy".to_string(),
             vec![
                 "qwen3-asr-1.7b".to_string(),
                 "silero-vad".to_string(),
@@ -116,7 +126,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
                 "hy-mt1.5-1.8b-q4_k_m".to_string(),
             ],
             3_780,
-            "32 GB+ device detected: Qwen3-ASR 1.7B + PaddleOCR v5 + HY-MT1.5 1.8B deliver peak offline accuracy while keeping generous RAM headroom for other apps.".to_string(),
+            "Dedicated GPU (8 GB+ VRAM) & 32 GB+ RAM detected: fast high-accuracy offline stack while keeping generous headroom for games and apps.".to_string(),
         )
     } else if !is_mobile
         && specs.total_ram_mb >= 12_000
@@ -126,7 +136,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
     {
         (
             RecommendationTier::Balanced,
-            "Balanced Offline".to_string(),
+            "Fast Balanced".to_string(),
             vec![
                 "qwen3-asr-0.6b".to_string(),
                 "silero-vad".to_string(),
@@ -134,7 +144,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
                 "hy-mt1.5-1.8b-q4_k_m".to_string(),
             ],
             2_780,
-            "Balanced for this device: fast Qwen3-ASR 0.6B + PaddleOCR v5 + dedicated HY-MT1.5 1.8B translator with ample RAM left for browsers, games, and calls.".to_string(),
+            "Fast & unobtrusive for this device: snappy Qwen3-ASR 0.6B + PaddleOCR v5 + dedicated HY-MT1.5 1.8B translator so normal multitasking stays smooth.".to_string(),
         )
     } else {
         (
@@ -142,7 +152,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
             "Lightest Offline".to_string(),
             lightest_model_ids.clone(),
             1_930,
-            "Optimized for this device's headroom: lightest end-to-end offline stack (Qwen3-ASR 0.6B + PaddleOCR v5 + Qwen3 0.6B) so other apps stay fast and responsive.".to_string(),
+            "Optimized for speed & headroom: lightest end-to-end offline stack (Qwen3-ASR 0.6B + PaddleOCR v5 + Qwen3 0.6B) so other apps stay fast.".to_string(),
         )
     };
 
@@ -312,6 +322,73 @@ fn detect_free_disk_mb(path: &Path) -> u64 {
 #[cfg(not(windows))]
 fn detect_free_disk_mb(_path: &Path) -> u64 {
     0
+}
+
+#[cfg(windows)]
+fn detect_gpu() -> (Option<String>, u64) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // 1. Fast NVIDIA probe (exact VRAM in MB).
+    if let Ok(out) = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(first_line) = text.lines().next() {
+            let parts: Vec<&str> = first_line.split(',').map(str::trim).collect();
+            if parts.len() >= 2 {
+                let vram = parts[1].parse::<u64>().unwrap_or(0);
+                if !parts[0].is_empty() && vram > 0 {
+                    return (Some(parts[0].to_string()), vram);
+                }
+            }
+        }
+    }
+
+    // 2. Universal Windows GPU probe (AMD Radeon, NVIDIA, Intel Arc/iGPU) via 64-bit display adapter registry.
+    let ps = r#"Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue | ForEach-Object { $n = $_.DriverDesc; $m = $_.'HardwareInformation.qwMemorySize'; if ($n -and $m -gt 0) { "$n|$m" } }"#;
+    if let Ok(out) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut best: Option<(String, u64)> = None;
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            if parts.len() >= 2
+                && let Ok(bytes) = parts[1].parse::<u64>()
+            {
+                let mb = bytes / (1024 * 1024);
+                let name = parts[0].to_string();
+                let lower = name.to_lowercase();
+                // Skip virtual/software display adapters
+                if lower.contains("basic display") || lower.contains("virtual") {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|(_, prev)| mb > *prev) {
+                    best = Some((name, mb));
+                }
+            }
+        }
+        if let Some((name, mb)) = best {
+            return (Some(name), mb);
+        }
+    }
+
+    (None, 0)
+}
+
+#[cfg(not(windows))]
+fn detect_gpu() -> (Option<String>, u64) {
+    (None, 0)
 }
 
 #[cfg(test)]

@@ -149,6 +149,12 @@ export interface AppConfig {
     font_size_px: number;
     opacity: number;
   };
+  window: {
+    hide_from_capture: boolean;
+    always_on_top: boolean;
+    opacity: number;
+    close_to_tray: boolean;
+  };
   hotkeys: {
     snip_translate: string;
     toggle_live_vision: string;
@@ -265,6 +271,8 @@ export interface HardwareSpecs {
   ai_budget_mb: number;
   cpu_cores: number;
   free_disk_mb: number;
+  gpu_name: string | null;
+  gpu_vram_mb: number;
   platform: string;
 }
 

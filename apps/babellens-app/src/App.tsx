@@ -48,6 +48,7 @@ declare global {
       requestAudioPermission?: () => void;
       startMicCapture?: (mode: string) => string;
       stopMicCapture?: () => void;
+      captureScreenOnce?: (script: string) => void;
       hasOverlayPermission?: () => boolean;
       requestOverlayPermission?: () => void;
       showOverlaySubtitle?: (text: string) => void;
@@ -55,6 +56,8 @@ declare global {
     };
     __BABEL_ANDROID_PCM__?: (b64: string) => void;
     __BABEL_ANDROID_MIC_STATE__?: (state: string, mode: string) => void;
+    __BABEL_ANDROID_OCR__?: (json: string, width: number, height: number) => void;
+    __BABEL_ANDROID_OCR_ERR__?: (err: string) => void;
   }
 }
 
@@ -119,6 +122,12 @@ const PREVIEW_CONFIG: AppConfig = {
     exclude_from_capture: true,
     font_size_px: 18,
     opacity: 0.9,
+  },
+  window: {
+    hide_from_capture: false,
+    always_on_top: false,
+    opacity: 1.0,
+    close_to_tray: true,
   },
   hotkeys: {
     snip_translate: "Ctrl+Shift+T",
@@ -227,23 +236,45 @@ export default function App() {
 
   const handleCaptureOnce = useCallback(async () => {
     if (!IS_TAURI) return;
+    if (status.platform === "android" && window.BabelAndroid?.captureScreenOnce) {
+      window.BabelAndroid.captureScreenOnce(cfg?.source_language ?? "latin");
+      notify("info", "Approve screen capture to scan text…");
+      return;
+    }
     try {
       const res = await invoke<FeedItem | null>("capture_once", { overrideTarget: null });
       if (!res) notify("info", "No readable text found in target");
     } catch (e) {
       notify("err", String(e));
     }
-  }, [notify]);
+  }, [cfg?.source_language, notify, status.platform]);
 
   const handleToggleOverlay = useCallback(async () => {
     if (!IS_TAURI) return;
+    if (status.platform === "android" && window.BabelAndroid) {
+      if (!window.BabelAndroid.hasOverlayPermission?.()) {
+        window.BabelAndroid.requestOverlayPermission?.();
+        notify("info", "Enable 'Display over other apps' for BabelLens, then tap Overlay again.");
+        return;
+      }
+      if (overlayVisible) {
+        window.BabelAndroid.hideOverlay?.();
+        setOverlayVisible(false);
+        notify("info", "Floating overlay hidden");
+      } else {
+        window.BabelAndroid.showOverlaySubtitle?.("BabelLens · Floating subtitles active");
+        setOverlayVisible(true);
+        notify("info", "Floating overlay active");
+      }
+      return;
+    }
     try {
       const visible = await invoke<boolean>("toggle_overlay", { visible: null });
       setOverlayVisible(visible);
     } catch (e) {
       notify("err", String(e));
     }
-  }, [notify]);
+  }, [notify, overlayVisible, status.platform]);
 
   useEffect(() => {
     if (!IS_TAURI) return;
@@ -312,12 +343,32 @@ export default function App() {
       }
     };
 
+    window.__BABEL_ANDROID_OCR__ = (json: string, width: number, height: number) => {
+      invoke<FeedItem | null>("submit_mobile_ocr_blocks", { blocksJson: json, width, height })
+        .then((item) => {
+          if (!item) {
+            notify("info", "No readable text detected on screen");
+          } else if (item.modality === "vision") {
+            const sub = item.result.translated_full_text || item.result.full_text;
+            if (sub && window.BabelAndroid?.hasOverlayPermission?.()) {
+              window.BabelAndroid.showOverlaySubtitle?.(sub);
+            }
+          }
+        })
+        .catch((e) => notify("err", String(e)));
+    };
+    window.__BABEL_ANDROID_OCR_ERR__ = (err: string) => {
+      notify("err", err);
+    };
+
     return () => {
       unlistenPipe.then((f) => f());
       unlistenDl.then((f) => f());
       unlistenHotkeys.then((f) => f());
       delete window.__BABEL_ANDROID_PCM__;
       delete window.__BABEL_ANDROID_MIC_STATE__;
+      delete window.__BABEL_ANDROID_OCR__;
+      delete window.__BABEL_ANDROID_OCR_ERR__;
     };
   }, [handleCaptureOnce, handleToggleOverlay, notify, refreshModels, refreshTargets]);
 
@@ -716,6 +767,40 @@ export default function App() {
             >
               {activeTargetLabel}
             </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() =>
+                updateConfig({
+                  ...cfg,
+                  window: { ...cfg.window, hide_from_capture: !cfg.window.hide_from_capture },
+                })
+              }
+              className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer active:scale-[0.98] ${
+                cfg.window.hide_from_capture
+                  ? "bg-[#D95D39]/20 text-[#F28C6E]"
+                  : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
+              }`}
+              title="Hide BabelLens from OBS, Zoom, Google Meet, VooV, Discord"
+            >
+              {cfg.window.hide_from_capture ? "Hidden" : "Stealth"}
+            </button>
+            <button
+              onClick={() =>
+                updateConfig({
+                  ...cfg,
+                  window: { ...cfg.window, always_on_top: !cfg.window.always_on_top },
+                })
+              }
+              className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer active:scale-[0.98] ${
+                cfg.window.always_on_top
+                  ? "bg-[#D95D39]/20 text-[#F28C6E]"
+                  : "bg-[#18181C] hover:bg-[#222228] text-[#9E9EA6]"
+              }`}
+              title="Pin BabelLens always on top"
+            >
+              {cfg.window.always_on_top ? "Pinned" : "Pin"}
+            </button>
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -2109,6 +2194,11 @@ export default function App() {
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono-num text-[#6E6E75]">
                           <span>{(hwRec.specs.total_ram_mb / 1024).toFixed(1)} GB RAM</span>
                           <span>{hwRec.specs.cpu_cores} cores</span>
+                          {hwRec.specs.gpu_name && (
+                            <span>
+                              {hwRec.specs.gpu_name} ({(hwRec.specs.gpu_vram_mb / 1024).toFixed(0)} GB)
+                            </span>
+                          )}
                           <span>~{(hwRec.estimated_ram_mb / 1024).toFixed(1)} GB BabelLens</span>
                           <span className="text-[#9E9EA6]">
                             ~{(hwRec.remaining_headroom_mb / 1024).toFixed(1)} GB headroom kept for
@@ -2191,9 +2281,13 @@ export default function App() {
                         },
                       ] as const
                     ).map((group) => {
-                      const groupModels = models.filter((m) =>
-                        (group.kinds as readonly string[]).includes(m.entry.kind)
-                      );
+                      const groupModels = models
+                        .filter((m) => (group.kinds as readonly string[]).includes(m.entry.kind))
+                        .sort((a, b) => {
+                          const aRec = hwRec?.recommended_model_ids.includes(a.entry.id) ? 1 : 0;
+                          const bRec = hwRec?.recommended_model_ids.includes(b.entry.id) ? 1 : 0;
+                          return bRec - aRec;
+                        });
                       if (groupModels.length === 0) return null;
                       return (
                         <div key={group.title} className="py-6 space-y-4">
@@ -2319,7 +2413,107 @@ export default function App() {
 
                 {prefSection === "overlay" && (
                   <>
-                    <div className="pb-6 flex items-center justify-between gap-6">
+                    {!isAndroid && (
+                      <div className="pb-6 space-y-4">
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#9E9EA6]">
+                            Windows Stealth & Window Controls
+                          </div>
+                          <div className="text-xs text-[#6E6E75] mt-0.5">
+                            Control visibility in OBS, Zoom, Google Meet, VooV, Teams, and Discord
+                          </div>
+                        </div>
+
+                        <label className="flex items-center justify-between gap-4 text-xs text-[#E4E3DF] cursor-pointer">
+                          <div>
+                            <div className="font-medium text-[#F4F3F0]">
+                              Hide from Screen Recording & Share
+                            </div>
+                            <div className="text-[11px] text-[#6E6E75]">
+                              Invisible to OBS, Zoom, Google Meet, VooV, Discord & screenshots
+                              (WDA_EXCLUDEFROMCAPTURE)
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={cfg.window.hide_from_capture}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                window: { ...cfg.window, hide_from_capture: e.target.checked },
+                              })
+                            }
+                            className="accent-[#D95D39]"
+                          />
+                        </label>
+
+                        <label className="flex items-center justify-between gap-4 text-xs text-[#E4E3DF] cursor-pointer">
+                          <div>
+                            <div className="font-medium text-[#F4F3F0]">Always on Top</div>
+                            <div className="text-[11px] text-[#6E6E75]">
+                              Keep BabelLens floating above games, meetings, and browsers
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={cfg.window.always_on_top}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                window: { ...cfg.window, always_on_top: e.target.checked },
+                              })
+                            }
+                            className="accent-[#D95D39]"
+                          />
+                        </label>
+
+                        <div className="flex items-center justify-between gap-6 pt-1">
+                          <div>
+                            <div className="text-xs font-medium text-[#F4F3F0]">
+                              See-Through Window Opacity
+                            </div>
+                            <div className="text-[11px] font-mono-num text-[#6E6E75] mt-0.5">
+                              {Math.round(cfg.window.opacity * 100)}%
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={30}
+                            max={100}
+                            value={Math.round(cfg.window.opacity * 100)}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                window: { ...cfg.window, opacity: Number(e.target.value) / 100 },
+                              })
+                            }
+                            className="w-44 accent-[#D95D39]"
+                          />
+                        </div>
+
+                        <label className="flex items-center justify-between gap-4 text-xs text-[#E4E3DF] cursor-pointer">
+                          <div>
+                            <div className="font-medium text-[#F4F3F0]">Close to System Tray</div>
+                            <div className="text-[11px] text-[#6E6E75]">
+                              Keep global hotkeys active quietly in the Windows taskbar tray
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={cfg.window.close_to_tray}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                window: { ...cfg.window, close_to_tray: e.target.checked },
+                              })
+                            }
+                            className="accent-[#D95D39]"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    <div className={`${isAndroid ? "pb-6" : "py-6"} flex items-center justify-between gap-6`}>
                       <div>
                         <div className="text-sm font-medium text-[#F4F3F0]">Display Mode</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">

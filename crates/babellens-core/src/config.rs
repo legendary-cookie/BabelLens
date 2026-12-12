@@ -21,6 +21,7 @@ pub struct AppConfig {
     pub isolation: IsolationConfig,
     pub conversation: ConversationConfig,
     pub overlay: OverlayConfig,
+    pub window: WindowConfig,
     pub hotkeys: HotkeyConfig,
     pub models_dir: Option<PathBuf>,
 }
@@ -36,6 +37,7 @@ impl Default for AppConfig {
             isolation: IsolationConfig::default(),
             conversation: ConversationConfig::default(),
             overlay: OverlayConfig::default(),
+            window: WindowConfig::default(),
             hotkeys: HotkeyConfig::default(),
             models_dir: None,
         }
@@ -300,6 +302,30 @@ impl Default for OverlayConfig {
             exclude_from_capture: true,
             font_size_px: 18,
             opacity: 0.88,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowConfig {
+    /// Hide the main BabelLens window from OBS, Zoom, Google Meet, VooV, Teams, Discord (WDA_EXCLUDEFROMCAPTURE).
+    pub hide_from_capture: bool,
+    /// Keep the main BabelLens window pinned above other apps.
+    pub always_on_top: bool,
+    /// Main window see-through opacity (0.30..=1.0).
+    pub opacity: f32,
+    /// Minimize/close to the Windows system tray to keep global hotkeys running quietly.
+    pub close_to_tray: bool,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            hide_from_capture: false,
+            always_on_top: false,
+            opacity: 1.0,
+            close_to_tray: true,
         }
     }
 }
