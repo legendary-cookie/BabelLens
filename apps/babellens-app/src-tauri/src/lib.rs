@@ -188,7 +188,21 @@ async fn spawn_windows_audio_stream(
     state.audio_handles.lock().await.push(handle);
 
     let pipeline = state.pipeline.clone();
-    let task = tokio::spawn(async move {
+    // Decouple utterance segmentation from STT network/inference calls so WASAPI never overflows.
+    let (utt_tx, mut utt_rx) = mpsc::channel::<AudioChunk>(16);
+
+    let pipeline_worker = pipeline.clone();
+    let stt_worker = tokio::spawn(async move {
+        while let Some(chunk) = utt_rx.recv().await {
+            if let Err(e) = pipeline_worker.process_speaker_audio_chunk(&chunk, speaker).await {
+                pipeline_worker.emit(PipelineEvent::Error {
+                    message: format!("Audio pipeline error: {e}"),
+                });
+            }
+        }
+    });
+
+    let seg_task = tokio::spawn(async move {
         let mut segmenter = EnergySegmenter::new(16_000, 0.015, 500, max_chunk_ms);
         let mut last_meter = Instant::now();
         while let Some(samples) = rx.recv().await {
@@ -203,15 +217,15 @@ async fn spawn_windows_audio_stream(
                     sample_rate: 16_000,
                     timestamp: Utc::now(),
                 };
-                if let Err(e) = pipeline.process_speaker_audio_chunk(&chunk, speaker).await {
-                    pipeline.emit(PipelineEvent::Error {
-                        message: format!("Audio pipeline error: {e}"),
-                    });
+                if utt_tx.try_send(chunk).is_err() {
+                    warn!("STT queue full; dropping oldest utterance to stay real-time");
                 }
             }
         }
     });
-    state.audio_tasks.lock().await.push(task);
+    let mut tasks = state.audio_tasks.lock().await;
+    tasks.push(seg_task);
+    tasks.push(stt_worker);
     Ok(())
 }
 
@@ -328,17 +342,33 @@ async fn stop_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
 }
 
 async fn stop_audio_inner(state: &RuntimeState) {
+    // 1. Abort async consumer tasks first so channels close immediately (prevents capture thread deadlock).
+    let tasks: Vec<JoinHandle<()>> = {
+        let mut guard = state.audio_tasks.lock().await;
+        guard.drain(..).collect()
+    };
+    for t in tasks {
+        t.abort();
+        let _ = t.await;
+    }
+
+    // 2. Join OS WASAPI threads off the Tokio worker pool via spawn_blocking.
     #[cfg(windows)]
     {
-        let mut handles = state.audio_handles.lock().await;
-        for mut h in handles.drain(..) {
-            h.stop();
+        let handles: Vec<_> = {
+            let mut guard = state.audio_handles.lock().await;
+            guard.drain(..).collect()
+        };
+        if !handles.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || {
+                for mut h in handles {
+                    h.stop();
+                }
+            })
+            .await;
         }
     }
-    let mut tasks = state.audio_tasks.lock().await;
-    for t in tasks.drain(..) {
-        t.abort();
-    }
+
     *state.conversation_active.lock().await = false;
 }
 
@@ -595,9 +625,11 @@ async fn delete_model_cmd(
     state: State<'_, RuntimeState>,
     model_id: String,
 ) -> Result<(), String> {
+    // Validate against known catalog to prevent path traversal via `..`.
+    let entry = find_model(&model_id).ok_or_else(|| format!("unknown model '{model_id}'"))?;
     let cfg = state.pipeline.config().await;
     let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
-    delete_model(&root, &model_id).map_err(|e| e.to_string())
+    delete_model(&root, &entry.id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -611,6 +643,15 @@ async fn start_local_server(
     llama_server_bin: String,
     model_id: String,
 ) -> Result<LocalServerStatus, String> {
+    let bin_path = PathBuf::from(&llama_server_bin);
+    let stem = bin_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if !stem.eq_ignore_ascii_case("llama-server") {
+        return Err("Refusing to spawn binary: filename must be 'llama-server' or 'llama-server.exe'".into());
+    }
+
     let cfg = state.pipeline.config().await;
     let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
     let entry = find_model(&model_id).ok_or_else(|| format!("unknown model '{model_id}'"))?;
@@ -621,7 +662,7 @@ async fn start_local_server(
     let gguf_path = root.join(&entry.id).join(&first_file.filename);
 
     let mut srv = state.local_server.lock().await;
-    srv.start(&PathBuf::from(llama_server_bin), &gguf_path)
+    srv.start(&bin_path, &gguf_path)
         .await
         .map_err(|e| e.to_string())?;
     Ok(srv.status().await)
@@ -798,9 +839,17 @@ pub fn run() {
 
             let mut rx = pipeline.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok(evt) = rx.recv().await {
-                    if let Err(e) = app_handle.emit("pipeline-event", &evt) {
-                        error!("failed to emit pipeline-event: {e}");
+                loop {
+                    match rx.recv().await {
+                        Ok(evt) => {
+                            if let Err(e) = app_handle.emit("pipeline-event", &evt) {
+                                error!("failed to emit pipeline-event: {e}");
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            warn!("UI event forwarder lagged by {skipped} events; continuing");
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
             });

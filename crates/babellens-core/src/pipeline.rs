@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use tokio::sync::{RwLock, broadcast};
@@ -24,9 +25,10 @@ pub struct Pipeline {
     cache: Arc<TranslationCache>,
     history: Arc<RwLock<VecDeque<FeedItem>>>,
     events_tx: broadcast::Sender<PipelineEvent>,
-    /// Warm cached providers (reused across frames/chunks to keep HTTP/2 pools & ONNX models hot).
-    cached_stt: RwLock<Option<Arc<dyn SttProvider>>>,
-    cached_translate: RwLock<Option<Arc<dyn TranslateProvider>>>,
+    /// Warm cached providers paired with config generation to prevent stale-config races.
+    config_gen: AtomicU64,
+    cached_stt: RwLock<Option<(u64, Arc<dyn SttProvider>)>>,
+    cached_translate: RwLock<Option<(u64, Arc<dyn TranslateProvider>)>>,
 }
 
 impl Pipeline {
@@ -37,6 +39,7 @@ impl Pipeline {
             cache: Arc::new(TranslationCache::new(4096)),
             history: Arc::new(RwLock::new(VecDeque::with_capacity(MAX_HISTORY))),
             events_tx,
+            config_gen: AtomicU64::new(0),
             cached_stt: RwLock::new(None),
             cached_translate: RwLock::new(None),
         }
@@ -51,6 +54,7 @@ impl Pipeline {
     }
 
     pub async fn update_config(&self, new_cfg: AppConfig) {
+        self.config_gen.fetch_add(1, Ordering::SeqCst);
         *self.config.write().await = new_cfg;
         *self.cached_stt.write().await = None;
         *self.cached_translate.write().await = None;
@@ -70,20 +74,32 @@ impl Pipeline {
     }
 
     async fn get_stt_provider(&self, cfg: &AppConfig) -> Result<Arc<dyn SttProvider>> {
-        if let Some(p) = self.cached_stt.read().await.as_ref() {
+        let gen_now = self.config_gen.load(Ordering::SeqCst);
+        if let Some((g, p)) = self.cached_stt.read().await.as_ref()
+            && *g == gen_now
+        {
             return Ok(p.clone());
         }
         let built: Arc<dyn SttProvider> = Arc::from(build_stt_provider(cfg)?);
-        *self.cached_stt.write().await = Some(built.clone());
+        let mut guard = self.cached_stt.write().await;
+        if self.config_gen.load(Ordering::SeqCst) == gen_now {
+            *guard = Some((gen_now, built.clone()));
+        }
         Ok(built)
     }
 
     async fn get_translate_provider(&self, cfg: &AppConfig) -> Result<Arc<dyn TranslateProvider>> {
-        if let Some(p) = self.cached_translate.read().await.as_ref() {
+        let gen_now = self.config_gen.load(Ordering::SeqCst);
+        if let Some((g, p)) = self.cached_translate.read().await.as_ref()
+            && *g == gen_now
+        {
             return Ok(p.clone());
         }
         let built: Arc<dyn TranslateProvider> = Arc::from(build_translate_provider(cfg)?);
-        *self.cached_translate.write().await = Some(built.clone());
+        let mut guard = self.cached_translate.write().await;
+        if self.config_gen.load(Ordering::SeqCst) == gen_now {
+            *guard = Some((gen_now, built.clone()));
+        }
         Ok(built)
     }
 
@@ -367,17 +383,31 @@ impl Pipeline {
                     )
                     .await?;
 
-                for (src, res) in misses_order.iter().zip(batch_results) {
-                    self.cache.put(
-                        src,
-                        &cfg.source_language,
-                        &cfg.target_language,
-                        prov_name,
-                        res.translated_text.clone(),
-                    );
-                    if let Some(indices) = misses_map.get(src) {
-                        for &i in indices {
-                            blocks[i].translated_text = Some(res.translated_text.clone());
+                if batch_results.len() == misses_order.len() {
+                    for (src, res) in misses_order.iter().zip(batch_results) {
+                        self.cache.put(
+                            src,
+                            &cfg.source_language,
+                            &cfg.target_language,
+                            prov_name,
+                            res.translated_text.clone(),
+                        );
+                        if let Some(indices) = misses_map.get(src) {
+                            for &i in indices {
+                                blocks[i].translated_text = Some(res.translated_text.clone());
+                            }
+                        }
+                    }
+                } else {
+                    // Provider returned a short/mismatched array; fall back safely per-line.
+                    for src in &misses_order {
+                        let (translated, _, _) = self
+                            .translate_with(tr, src, &cfg.source_language, &cfg.target_language)
+                            .await?;
+                        if let Some(indices) = misses_map.get(src) {
+                            for &i in indices {
+                                blocks[i].translated_text = Some(translated.clone());
+                            }
                         }
                     }
                 }

@@ -121,6 +121,56 @@ pub fn capture_target(target: &VisualTarget) -> Result<CapturedFrame> {
     }
 }
 
+/// RAII guard for Win32 GDI capture resources so early error returns never leak GDI handles.
+struct GdiCaptureGuard {
+    hdc_screen: windows::Win32::Graphics::Gdi::HDC,
+    hdc_mem: windows::Win32::Graphics::Gdi::HDC,
+    hbm: windows::Win32::Graphics::Gdi::HBITMAP,
+    old_obj: windows::Win32::Graphics::Gdi::HGDIOBJ,
+}
+
+impl GdiCaptureGuard {
+    unsafe fn new(width: u32, height: u32) -> Result<Self> {
+        let hdc_screen = unsafe { GetDC(None) };
+        if hdc_screen.is_invalid() {
+            return Err(BabelError::Capture("GetDC(None) failed".into()));
+        }
+        let hdc_mem = unsafe { CreateCompatibleDC(Some(hdc_screen)) };
+        if hdc_mem.is_invalid() {
+            unsafe { ReleaseDC(None, hdc_screen) };
+            return Err(BabelError::Capture("CreateCompatibleDC failed".into()));
+        }
+        let hbm = unsafe { CreateCompatibleBitmap(hdc_screen, width as i32, height as i32) };
+        if hbm.is_invalid() {
+            unsafe {
+                let _ = DeleteDC(hdc_mem);
+                ReleaseDC(None, hdc_screen);
+            }
+            return Err(BabelError::Capture("CreateCompatibleBitmap failed".into()));
+        }
+        let old_obj = unsafe { SelectObject(hdc_mem, hbm.into()) };
+        Ok(Self {
+            hdc_screen,
+            hdc_mem,
+            hbm,
+            old_obj,
+        })
+    }
+}
+
+impl Drop for GdiCaptureGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.old_obj.is_invalid() {
+                SelectObject(self.hdc_mem, self.old_obj);
+            }
+            let _ = DeleteObject(self.hbm.into());
+            let _ = DeleteDC(self.hdc_mem);
+            ReleaseDC(None, self.hdc_screen);
+        }
+    }
+}
+
 /// Capture a specific window by HWND using `PrintWindow(PW_RENDERFULLCONTENT)`.
 /// This isolates strictly to that window even when other windows overlap it.
 pub fn capture_window(hwnd_raw: isize) -> Result<CapturedFrame> {
@@ -144,37 +194,26 @@ pub fn capture_window(hwnd_raw: isize) -> Result<CapturedFrame> {
     };
 
     unsafe {
-        let hdc_screen = GetDC(None);
-        if hdc_screen.is_invalid() {
-            return Err(BabelError::Capture("GetDC(None) failed".into()));
-        }
-        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
-        let hbm = CreateCompatibleBitmap(hdc_screen, width as i32, height as i32);
-        let old = SelectObject(hdc_mem, hbm.into());
+        let gdi = GdiCaptureGuard::new(width, height)?;
 
         // PW_RENDERFULLCONTENT (0x2) captures DirectComposition / Chromium / modern GPU windows cleanly.
-        let ok = PrintWindow(hwnd, hdc_mem, PRINT_WINDOW_FLAGS(2)).as_bool();
+        let ok = PrintWindow(hwnd, gdi.hdc_mem, PRINT_WINDOW_FLAGS(2)).as_bool();
         if !ok {
-            // Fallback to screen-rect BitBlt if a legacy window rejects PrintWindow.
-            let _ = BitBlt(
-                hdc_mem,
+            BitBlt(
+                gdi.hdc_mem,
                 0,
                 0,
                 width as i32,
                 height as i32,
-                Some(hdc_screen),
+                Some(gdi.hdc_screen),
                 rect.left,
                 rect.top,
                 SRCCOPY,
-            );
+            )
+            .map_err(|e| BabelError::Capture(format!("BitBlt fallback failed: {e}")))?;
         }
 
-        let bgra = read_dib_bgra(hdc_mem, hbm, width, height)?;
-
-        SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm.into());
-        let _ = DeleteDC(hdc_mem);
-        ReleaseDC(None, hdc_screen);
+        let bgra = read_dib_bgra(gdi.hdc_mem, gdi.hbm, width, height)?;
 
         Ok(CapturedFrame {
             width,
@@ -191,33 +230,22 @@ pub fn capture_screen_rect(rect: PixelRect) -> Result<CapturedFrame> {
         return Err(BabelError::Capture("capture rect has zero size".into()));
     }
     unsafe {
-        let hdc_screen = GetDC(None);
-        if hdc_screen.is_invalid() {
-            return Err(BabelError::Capture("GetDC(None) failed".into()));
-        }
-        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
-        let hbm = CreateCompatibleBitmap(hdc_screen, rect.width as i32, rect.height as i32);
-        let old = SelectObject(hdc_mem, hbm.into());
+        let gdi = GdiCaptureGuard::new(rect.width, rect.height)?;
 
         BitBlt(
-            hdc_mem,
+            gdi.hdc_mem,
             0,
             0,
             rect.width as i32,
             rect.height as i32,
-            Some(hdc_screen),
+            Some(gdi.hdc_screen),
             rect.x,
             rect.y,
             SRCCOPY,
         )
         .map_err(|e| BabelError::Capture(format!("BitBlt failed: {e}")))?;
 
-        let bgra = read_dib_bgra(hdc_mem, hbm, rect.width, rect.height)?;
-
-        SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm.into());
-        let _ = DeleteDC(hdc_mem);
-        ReleaseDC(None, hdc_screen);
+        let bgra = read_dib_bgra(gdi.hdc_mem, gdi.hbm, rect.width, rect.height)?;
 
         Ok(CapturedFrame {
             width: rect.width,

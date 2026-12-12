@@ -58,14 +58,40 @@ pub fn recognize_frame(
 
     let engine = get_or_create_engine(language_tag)?;
 
-    let ibuf = CryptographicBuffer::CreateFromByteArray(&frame.bgra)
+    // Windows.Media.Ocr rejects images larger than OcrEngine::MaxImageDimension() (typically 2600px).
+    // Downscale 4K+ frames proportionally while preserving exact normalized [0,1] bounding boxes.
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(512);
+    let (ocr_w, ocr_h, scaled_buf): (u32, u32, Option<Vec<u8>>) =
+        if frame.width > max_dim || frame.height > max_dim {
+            let scale = (max_dim as f64) / (frame.width.max(frame.height) as f64);
+            let dst_w = ((frame.width as f64 * scale).floor() as u32).max(1);
+            let dst_h = ((frame.height as f64 * scale).floor() as u32).max(1);
+            let mut out = Vec::with_capacity((dst_w * dst_h * 4) as usize);
+            let src_w = frame.width as usize;
+            let src_h = frame.height as usize;
+            for y in 0..dst_h as usize {
+                let sy = ((y * src_h) / dst_h as usize).min(src_h - 1);
+                let row = sy * src_w * 4;
+                for x in 0..dst_w as usize {
+                    let sx = ((x * src_w) / dst_w as usize).min(src_w - 1);
+                    let p = row + sx * 4;
+                    out.extend_from_slice(&frame.bgra[p..p + 4]);
+                }
+            }
+            (dst_w, dst_h, Some(out))
+        } else {
+            (frame.width, frame.height, None)
+        };
+
+    let bgra_slice = scaled_buf.as_deref().unwrap_or(&frame.bgra);
+    let ibuf = CryptographicBuffer::CreateFromByteArray(bgra_slice)
         .map_err(|e| BabelError::Capture(format!("CreateFromByteArray failed: {e}")))?;
 
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
         &ibuf,
         BitmapPixelFormat::Bgra8,
-        frame.width as i32,
-        frame.height as i32,
+        ocr_w as i32,
+        ocr_h as i32,
     )
     .map_err(|e| BabelError::Capture(format!("SoftwareBitmap creation failed: {e}")))?;
 
@@ -79,8 +105,8 @@ pub fn recognize_frame(
         .Lines()
         .map_err(|e| BabelError::Capture(format!("OCR Lines() failed: {e}")))?;
 
-    let fw = frame.width as f32;
-    let fh = frame.height as f32;
+    let fw = ocr_w as f32;
+    let fh = ocr_h as f32;
     let mut blocks = Vec::new();
 
     for line in lines {

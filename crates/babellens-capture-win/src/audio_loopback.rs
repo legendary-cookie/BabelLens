@@ -309,10 +309,15 @@ unsafe fn run_capture_loop(
 
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(15));
-        loop {
+        while !stop.load(Ordering::Relaxed) {
             let packet_frames = match unsafe { capture_client.GetNextPacketSize() } {
                 Ok(n) => n,
-                Err(_) => break,
+                Err(e) => {
+                    let _ = unsafe { audio_client.Stop() };
+                    return Err(BabelError::Capture(format!(
+                        "WASAPI audio stream interrupted: {e}"
+                    )));
+                }
             };
             if packet_frames == 0 {
                 break;
@@ -320,12 +325,13 @@ unsafe fn run_capture_loop(
             let mut data_ptr: *mut u8 = std::ptr::null_mut();
             let mut num_frames = 0u32;
             let mut flags = 0u32;
-            if unsafe {
+            if let Err(e) = unsafe {
                 capture_client.GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
-            }
-            .is_err()
-            {
-                break;
+            } {
+                let _ = unsafe { audio_client.Stop() };
+                return Err(BabelError::Capture(format!(
+                    "WASAPI GetBuffer failed: {e}"
+                )));
             }
 
             let total_samples = (num_frames as usize) * (channels as usize);
@@ -355,9 +361,15 @@ unsafe fn run_capture_loop(
             if !interleaved.is_empty() {
                 let mono = downmix_to_mono(&interleaved, channels);
                 let pcm_16k = resample_linear(&mono, sample_rate, TARGET_SAMPLE_RATE);
-                if tx.blocking_send(pcm_16k).is_err() {
-                    stop.store(true, Ordering::SeqCst);
-                    break;
+                match tx.try_send(pcm_16k) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        // Never block the WASAPI drain loop; drop oldest packet if downstream lags.
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        stop.store(true, Ordering::SeqCst);
+                        break;
+                    }
                 }
             }
         }
