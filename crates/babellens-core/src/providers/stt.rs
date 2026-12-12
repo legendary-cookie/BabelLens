@@ -189,13 +189,18 @@ impl SttProvider for GeminiStt {
         });
 
         let url = format!(
-            "{}/models/{}:generateContent?key={}",
+            "{}/models/{}:generateContent",
             self.base_url.trim_end_matches('/'),
-            self.model,
-            self.api_key.trim()
+            self.model
         );
 
-        let resp = self.client.post(&url).json(&payload).send().await?;
+        let resp = self
+            .client
+            .post(&url)
+            .header("x-goog-api-key", self.api_key.trim())
+            .json(&payload)
+            .send()
+            .await?;
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {

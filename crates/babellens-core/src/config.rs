@@ -309,7 +309,51 @@ impl Default for HotkeyConfig {
     }
 }
 
+pub const REDACTED_SECRET_SENTINEL: &str = "••••••••";
+
+fn mask_secret(s: &mut String) {
+    if !s.trim().is_empty() {
+        *s = REDACTED_SECRET_SENTINEL.to_string();
+    }
+}
+
+fn preserve_if_redacted(incoming: &mut String, existing: &str) {
+    if incoming == REDACTED_SECRET_SENTINEL {
+        *incoming = existing.to_string();
+    }
+}
+
 impl AppConfig {
+    /// Return a copy of config with all API keys masked for safe delivery to the WebView UI.
+    pub fn redacted_for_ui(&self) -> Self {
+        let mut copy = self.clone();
+        mask_secret(&mut copy.stt.openai.api_key);
+        mask_secret(&mut copy.stt.groq.api_key);
+        mask_secret(&mut copy.stt.gemini_api_key);
+        mask_secret(&mut copy.stt.custom.api_key);
+        mask_secret(&mut copy.translate.openai.api_key);
+        mask_secret(&mut copy.translate.gemini_api_key);
+        mask_secret(&mut copy.translate.deepl_api_key);
+        mask_secret(&mut copy.translate.custom.api_key);
+        mask_secret(&mut copy.vision.vlm_custom.api_key);
+        mask_secret(&mut copy.vision.gemini_api_key);
+        copy
+    }
+
+    /// Restore any masked sentinel fields from the previously saved config before persisting.
+    pub fn merge_redacted_secrets(&mut self, existing: &Self) {
+        preserve_if_redacted(&mut self.stt.openai.api_key, &existing.stt.openai.api_key);
+        preserve_if_redacted(&mut self.stt.groq.api_key, &existing.stt.groq.api_key);
+        preserve_if_redacted(&mut self.stt.gemini_api_key, &existing.stt.gemini_api_key);
+        preserve_if_redacted(&mut self.stt.custom.api_key, &existing.stt.custom.api_key);
+        preserve_if_redacted(&mut self.translate.openai.api_key, &existing.translate.openai.api_key);
+        preserve_if_redacted(&mut self.translate.gemini_api_key, &existing.translate.gemini_api_key);
+        preserve_if_redacted(&mut self.translate.deepl_api_key, &existing.translate.deepl_api_key);
+        preserve_if_redacted(&mut self.translate.custom.api_key, &existing.translate.custom.api_key);
+        preserve_if_redacted(&mut self.vision.vlm_custom.api_key, &existing.vision.vlm_custom.api_key);
+        preserve_if_redacted(&mut self.vision.gemini_api_key, &existing.vision.gemini_api_key);
+    }
+
     pub fn default_data_dir() -> Result<PathBuf> {
         let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
             .ok_or_else(|| BabelError::Config("cannot resolve OS app-data directory".into()))?;
@@ -343,7 +387,10 @@ impl AppConfig {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
+        // Atomic write via sibling temp file to prevent corrupting config on crash/power loss.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 }

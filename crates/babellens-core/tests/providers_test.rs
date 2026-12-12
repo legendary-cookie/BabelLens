@@ -33,8 +33,10 @@ async fn openai_compat_stt_and_translate_pipeline_with_cache() {
         .await;
 
     let base_url = format!("{}/v1", server.uri());
-    let mut cfg = AppConfig::default();
-    cfg.target_language = "en".into();
+    let mut cfg = AppConfig {
+        target_language: "en".into(),
+        ..Default::default()
+    };
     cfg.stt.backend = SttBackendKind::CustomOpenAiCompat;
     cfg.stt.custom = CustomEndpointConfig {
         base_url: base_url.clone(),
@@ -207,8 +209,10 @@ async fn ocr_blocks_are_batch_translated_in_one_request() {
         .mount(&server)
         .await;
 
-    let mut cfg = AppConfig::default();
-    cfg.target_language = "en".into();
+    let mut cfg = AppConfig {
+        target_language: "en".into(),
+        ..Default::default()
+    };
     cfg.translate.backend = TranslateBackendKind::CustomOpenAiCompat;
     cfg.translate.custom = CustomEndpointConfig {
         base_url: format!("{}/v1", server.uri()),
@@ -356,4 +360,28 @@ fn all_pipeline_events_and_config_roundtrip_json_cleanly() {
         let _back: babellens_core::PipelineEvent =
             serde_json::from_str(&json).expect("PipelineEvent must deserialize");
     }
+}
+
+#[test]
+fn config_redaction_masks_and_preserves_api_keys() {
+    let mut real = AppConfig::default();
+    real.stt.openai.api_key = "sk-secret-stt".into();
+    real.translate.deepl_api_key = "deepl-secret".into();
+    real.vision.gemini_api_key = "gemini-secret".into();
+
+    let masked = real.redacted_for_ui();
+    assert_eq!(masked.stt.openai.api_key, babellens_core::config::REDACTED_SECRET_SENTINEL);
+    assert_eq!(masked.translate.deepl_api_key, babellens_core::config::REDACTED_SECRET_SENTINEL);
+    assert_eq!(masked.vision.gemini_api_key, babellens_core::config::REDACTED_SECRET_SENTINEL);
+    assert!(masked.stt.groq.api_key.is_empty());
+
+    // Simulate UI editing target_language + replacing one key while keeping others masked
+    let mut incoming = masked;
+    incoming.target_language = "zh".into();
+    incoming.translate.deepl_api_key = "deepl-new-key".into();
+    incoming.merge_redacted_secrets(&real);
+
+    assert_eq!(incoming.stt.openai.api_key, "sk-secret-stt");
+    assert_eq!(incoming.translate.deepl_api_key, "deepl-new-key");
+    assert_eq!(incoming.vision.gemini_api_key, "gemini-secret");
 }

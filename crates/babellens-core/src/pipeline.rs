@@ -313,6 +313,7 @@ impl Pipeline {
 
     /// Translate OCR blocks in a SINGLE batched request (skipping cached & non-translatable lines),
     /// recording exact capture + OCR + translation latency.
+    #[allow(clippy::too_many_arguments)]
     pub async fn process_ocr_blocks(
         &self,
         mut blocks: Vec<OcrTextBlock>,

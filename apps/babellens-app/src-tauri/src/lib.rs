@@ -52,15 +52,17 @@ struct RuntimeStatus {
 
 #[tauri::command]
 async fn get_config(state: State<'_, RuntimeState>) -> Result<AppConfig, String> {
-    Ok(state.pipeline.config().await)
+    Ok(state.pipeline.config().await.redacted_for_ui())
 }
 
 #[tauri::command]
 async fn save_config(
     app: AppHandle,
     state: State<'_, RuntimeState>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> Result<(), String> {
+    let existing = state.pipeline.config().await;
+    config.merge_redacted_secrets(&existing);
     config
         .save_to_path(&state.config_path)
         .map_err(|e| e.to_string())?;

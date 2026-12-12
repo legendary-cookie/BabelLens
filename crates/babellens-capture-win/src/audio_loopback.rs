@@ -208,7 +208,7 @@ unsafe fn run_capture_loop(
             };
             // Process loopback does not support GetMixFormat; specify 48 kHz stereo float32.
             let fmt = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
                 nChannels: 2,
                 nSamplesPerSec: 48_000,
                 nAvgBytesPerSec: 48_000 * 2 * 4,
@@ -274,7 +274,7 @@ unsafe fn run_capture_loop(
                 ))));
                 return Ok(());
             }
-            let is_float = fmt.wFormatTag == WAVE_FORMAT_IEEE_FLOAT as u16
+            let is_float = fmt.wFormatTag == WAVE_FORMAT_IEEE_FLOAT
                 || (fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt.wBitsPerSample == 32);
             (
                 client,
