@@ -588,9 +588,22 @@ export default function App() {
   const isListenActive = status.audio_running && !status.conversation_running;
 
   return (
-    <div className="flex h-screen bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none">
-      {/* Slim Arc / Linear Left Rail */}
-      <aside className="w-[208px] shrink-0 bg-[#0F0F11] flex flex-col justify-between py-5 px-3">
+    <div className="flex flex-col md:flex-row h-[100dvh] bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none">
+      {/* Mobile Top Safe-Area Brand Strip */}
+      <div className="md:hidden shrink-0 bg-[#0F0F11] border-b border-white/[0.06] px-4 pt-[max(env(safe-area-inset-top),32px)] pb-2.5 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <ZigguratMark />
+          <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
+            BabelLens
+          </span>
+        </div>
+        <span className="text-[11px] font-mono-num text-[#6E6E75] uppercase">
+          {view}
+        </span>
+      </div>
+
+      {/* Slim Arc / Linear Left Rail (Desktop) */}
+      <aside className="hidden md:flex w-[208px] shrink-0 bg-[#0F0F11] flex-col justify-between py-5 px-3">
         <div className="space-y-6">
           {/* Ziggurat Brand Mark */}
           <div className="flex items-center gap-3 px-2.5">
@@ -683,8 +696,8 @@ export default function App() {
 
         {/* ============================= 1. LISTEN (SINGLE SOURCE) ============================= */}
         {view === "listen" && (
-          <div className="flex-1 flex flex-col h-full">
-            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
+          <div className="flex-1 flex flex-col min-h-0">
+            <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2">
                 {/* Single Audio Source Selector */}
                 <select
@@ -837,8 +850,8 @@ export default function App() {
 
         {/* ============================= 2. CONVERSATION (PERSON 1 <-> 2) ============================= */}
         {view === "conversation" && (
-          <div className="flex-1 flex flex-col h-full">
-            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
+          <div className="flex-1 flex flex-col min-h-0">
+            <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-1.5">
                 <LanguagePicker
                   labelPrefix="Person 1"
@@ -1114,8 +1127,8 @@ export default function App() {
 
         {/* ============================= 3. LENS (SCREEN VISION) ============================= */}
         {view === "lens" && (
-          <div className="flex-1 flex flex-col h-full">
-            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
+          <div className="flex-1 flex flex-col min-h-0">
+            <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-1.5">
                 <LanguagePicker
                   value={cfg.source_language}
@@ -1302,8 +1315,8 @@ export default function App() {
 
         {/* ============================= 4. PREFERENCES ============================= */}
         {view === "preferences" && (
-          <div className="flex-1 flex flex-col h-full">
-            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center gap-6">
+          <div className="flex-1 flex flex-col min-h-0">
+            <header className="h-12 md:h-14 shrink-0 px-4 md:px-8 border-b border-white/[0.06] flex items-center gap-5 md:gap-6 overflow-x-auto whitespace-nowrap">
               {(
                 [
                   { id: "speech", label: "Speech" },
@@ -2262,6 +2275,36 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Mobile Bottom Tab Bar */}
+      <nav className="md:hidden shrink-0 bg-[#0F0F11] border-t border-white/[0.06] px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom),14px)] grid grid-cols-4 gap-1">
+        {(
+          [
+            { id: "listen", label: "Listen", icon: Headphones },
+            { id: "conversation", label: "Chat", icon: ChatsCircle },
+            { id: "lens", label: "Lens", icon: Aperture },
+            { id: "preferences", label: "Prefs", icon: SlidersHorizontal },
+          ] as const
+        ).map(({ id, label, icon: Icon }) => {
+          const active = view === id;
+          return (
+            <button
+              key={id}
+              onClick={() => setView(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[11px] transition cursor-pointer ${
+                active ? "text-[#F4F3F0] font-medium" : "text-[#6E6E75]"
+              }`}
+            >
+              <Icon
+                size={18}
+                weight={active ? "fill" : "regular"}
+                className={active ? "text-[#D95D39]" : "text-[#6E6E75]"}
+              />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }

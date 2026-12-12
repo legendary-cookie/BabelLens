@@ -20,20 +20,6 @@
         "minHeight": 620,
         "resizable": true,
         "center": true
-      },
-      {
-        "label": "overlay",
-        "title": "BabelLens Overlay",
-        "url": "overlay.html",
-        "width": 960,
-        "height": 540,
-        "transparent": true,
-        "decorations": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "shadow": false,
-        "resizable": true
       }
     ],
     "security": {

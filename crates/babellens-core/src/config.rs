@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "android"))]
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{BabelError, Result};
+#[cfg(not(target_os = "android"))]
+use crate::error::BabelError;
+use crate::error::Result;
 use crate::types::{AudioSourceTarget, SpeakerRole, VisualTarget};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,15 +372,29 @@ impl AppConfig {
     }
 
     pub fn default_data_dir() -> Result<PathBuf> {
-        let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
-            .ok_or_else(|| BabelError::Config("cannot resolve OS app-data directory".into()))?;
-        Ok(dirs.data_local_dir().to_path_buf())
+        #[cfg(target_os = "android")]
+        {
+            return Ok(PathBuf::from("/data/data/io.babellens.app/files"));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
+                .ok_or_else(|| BabelError::Config("cannot resolve OS app-data directory".into()))?;
+            Ok(dirs.data_local_dir().to_path_buf())
+        }
     }
 
     pub fn default_config_path() -> Result<PathBuf> {
-        let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
-            .ok_or_else(|| BabelError::Config("cannot resolve OS config directory".into()))?;
-        Ok(dirs.config_dir().join("config.json"))
+        #[cfg(target_os = "android")]
+        {
+            return Ok(PathBuf::from("/data/data/io.babellens.app/files/config.json"));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
+                .ok_or_else(|| BabelError::Config("cannot resolve OS config directory".into()))?;
+            Ok(dirs.config_dir().join("config.json"))
+        }
     }
 
     pub fn resolved_models_dir(&self) -> Result<PathBuf> {

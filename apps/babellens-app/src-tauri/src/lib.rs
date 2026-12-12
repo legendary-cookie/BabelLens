@@ -916,6 +916,32 @@ pub fn run() {
     builder
         .setup(move |app| {
             let app_handle = app.handle().clone();
+
+            // Create the transparent click-through overlay window only on desktop.
+            // Android hosts a single WebView Activity and uses BabelCaptureService.kt for overlays.
+            #[cfg(desktop)]
+            {
+                if app.get_webview_window("overlay").is_none()
+                    && let Err(e) = tauri::WebviewWindowBuilder::new(
+                        app,
+                        "overlay",
+                        tauri::WebviewUrl::App("overlay.html".into()),
+                    )
+                    .title("BabelLens Overlay")
+                    .inner_size(960.0, 540.0)
+                    .transparent(true)
+                    .decorations(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .shadow(false)
+                    .resizable(true)
+                    .build()
+                {
+                    warn!("Could not create desktop overlay window: {e}");
+                }
+            }
+
             apply_overlay_settings(&app_handle, &initial_cfg);
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
