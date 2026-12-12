@@ -121,6 +121,7 @@ impl Default for SttConfig {
 #[serde(rename_all = "snake_case")]
 pub enum TranslateBackendKind {
     LocalLlamaServer,
+    DeepSeek,
     OpenAi,
     Gemini,
     DeepL,
@@ -135,6 +136,7 @@ pub struct TranslateConfig {
     pub local_model_id: String,
     pub local_server_url: String,
     pub system_prompt: String,
+    pub deepseek: CustomEndpointConfig,
     pub openai: CustomEndpointConfig,
     pub gemini_api_key: String,
     pub gemini_model: String,
@@ -151,6 +153,11 @@ impl Default for TranslateConfig {
             local_model_id: "qwen3-1.7b-q4_k_m".to_string(),
             local_server_url: "http://127.0.0.1:18421/v1".to_string(),
             system_prompt: "You are a precise real-time translator. Translate the user's text into the requested target language naturally and concisely. Output ONLY the translation with no commentary or quotes.".to_string(),
+            deepseek: CustomEndpointConfig {
+                base_url: "https://api.deepseek.com/v1".to_string(),
+                model: "deepseek-chat".to_string(),
+                ..Default::default()
+            },
             openai: CustomEndpointConfig {
                 base_url: "https://api.openai.com/v1".to_string(),
                 model: "gpt-4o-mini".to_string(),
@@ -174,6 +181,8 @@ impl Default for TranslateConfig {
 pub enum VisionBackendKind {
     /// Built-in OS OCR (Windows.Media.Ocr / Android ML Kit) + configured Translator.
     NativeOcr,
+    /// Pure-Rust local PaddleOCR (PP-OCRv5 ONNX via pure-onnx-ocr) — no OS language packs required.
+    LocalPaddleOcr,
     /// OpenAI-compatible Vision LLM (local Qwen-VL via llama-server/Ollama, OpenAI GPT-4o, custom).
     VisionLlmOpenAiCompat,
     /// Google Gemini multimodal vision.
@@ -334,6 +343,7 @@ impl AppConfig {
         mask_secret(&mut copy.stt.groq.api_key);
         mask_secret(&mut copy.stt.gemini_api_key);
         mask_secret(&mut copy.stt.custom.api_key);
+        mask_secret(&mut copy.translate.deepseek.api_key);
         mask_secret(&mut copy.translate.openai.api_key);
         mask_secret(&mut copy.translate.gemini_api_key);
         mask_secret(&mut copy.translate.deepl_api_key);
@@ -349,6 +359,7 @@ impl AppConfig {
         preserve_if_redacted(&mut self.stt.groq.api_key, &existing.stt.groq.api_key);
         preserve_if_redacted(&mut self.stt.gemini_api_key, &existing.stt.gemini_api_key);
         preserve_if_redacted(&mut self.stt.custom.api_key, &existing.stt.custom.api_key);
+        preserve_if_redacted(&mut self.translate.deepseek.api_key, &existing.translate.deepseek.api_key);
         preserve_if_redacted(&mut self.translate.openai.api_key, &existing.translate.openai.api_key);
         preserve_if_redacted(&mut self.translate.gemini_api_key, &existing.translate.gemini_api_key);
         preserve_if_redacted(&mut self.translate.deepl_api_key, &existing.translate.deepl_api_key);

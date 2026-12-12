@@ -557,6 +557,29 @@ async fn run_single_vision_pass(
                     .await
                     .map_err(|e| e.to_string())
             }
+            VisionBackendKind::LocalPaddleOcr => {
+                let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
+                let model_dir = root.join("paddle-ocr-v5-mobile");
+                let w = frame.width;
+                let h = frame.height;
+                let rect = frame.screen_rect;
+                let png = frame.encode_png_max_width(1920).map_err(|e| e.to_string())?;
+                let t_ocr = Instant::now();
+                let blocks = tokio::task::spawn_blocking(move || {
+                    babellens_core::providers::vision::recognize_paddle_ocr_png(
+                        &model_dir, &png, w, h,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                let ocr_ms = t_ocr.elapsed().as_millis() as u64;
+
+                pipeline
+                    .process_ocr_blocks(blocks, w, h, "paddle-ocr-v5", Some(rect), capture_ms, ocr_ms)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
             VisionBackendKind::VisionLlmOpenAiCompat => {
                 let t_vlm = Instant::now();
                 // Downscale to <=1280px wide RGB PNG for ~75% smaller payload and much faster VLM inference

@@ -63,6 +63,7 @@ const PREVIEW_CONFIG: AppConfig = {
     local_model_id: "qwen3-1.7b-q4_k_m",
     local_server_url: "http://127.0.0.1:18421/v1",
     system_prompt: "Translate naturally and concisely.",
+    deepseek: { base_url: "https://api.deepseek.com/v1", api_key: "", model: "deepseek-chat", extra_headers: {}, timeout_secs: 30 },
     openai: { base_url: "https://api.openai.com/v1", api_key: "", model: "gpt-4o-mini", extra_headers: {}, timeout_secs: 30 },
     gemini_api_key: "",
     gemini_model: "gemini-2.5-flash",
@@ -1522,7 +1523,8 @@ export default function App() {
                         }
                         className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
-                        <option value="local_llama_server">Local · llama-server (Qwen3)</option>
+                        <option value="local_llama_server">Local · llama-server (HY-MT1.5 / Qwen3)</option>
+                        <option value="deep_seek">DeepSeek (Fast & Low Cost)</option>
                         <option value="custom_open_ai_compat">Custom (Ollama / LM Studio)</option>
                         <option value="open_ai">OpenAI</option>
                         <option value="gemini">Google Gemini</option>
@@ -1591,6 +1593,44 @@ export default function App() {
                                 translate: {
                                   ...cfg.translate,
                                   custom: { ...cfg.translate.custom, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {cfg.translate.backend === "deep_seek" && (
+                      <div className="py-6 grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">DeepSeek API Key</label>
+                          <input
+                            type="password"
+                            value={cfg.translate.deepseek.api_key}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  deepseek: { ...cfg.translate.deepseek, api_key: e.target.value },
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Model</label>
+                          <input
+                            value={cfg.translate.deepseek.model}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: {
+                                  ...cfg.translate,
+                                  deepseek: { ...cfg.translate.deepseek, model: e.target.value },
                                 },
                               })
                             }
@@ -1737,7 +1777,8 @@ export default function App() {
                         }
                         className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
-                        <option value="native_ocr">Native Windows OCR</option>
+                        <option value="native_ocr">Native Windows OCR (~30ms, 0 MB)</option>
+                        <option value="local_paddle_ocr">Local PaddleOCR v5 (ONNX · All Languages)</option>
                         <option value="vision_llm_open_ai_compat">Vision LLM (Local / Custom)</option>
                         <option value="vision_llm_gemini">Google Gemini Vision</option>
                       </select>

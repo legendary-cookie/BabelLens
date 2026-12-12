@@ -75,6 +75,7 @@ export type SttBackendKind =
 
 export type TranslateBackendKind =
   | "local_llama_server"
+  | "deep_seek"
   | "open_ai"
   | "gemini"
   | "deep_l"
@@ -82,6 +83,7 @@ export type TranslateBackendKind =
 
 export type VisionBackendKind =
   | "native_ocr"
+  | "local_paddle_ocr"
   | "vision_llm_open_ai_compat"
   | "vision_llm_gemini";
 
@@ -108,6 +110,7 @@ export interface AppConfig {
     local_model_id: string;
     local_server_url: string;
     system_prompt: string;
+    deepseek: CustomEndpointConfig;
     openai: CustomEndpointConfig;
     gemini_api_key: string;
     gemini_model: string;

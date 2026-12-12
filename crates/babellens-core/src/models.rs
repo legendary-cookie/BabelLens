@@ -13,6 +13,7 @@ pub enum ModelKind {
     SttQwen3Asr,
     SttWhisper,
     Vad,
+    OcrPaddle,
     TranslateGguf,
     VisionGguf,
 }
@@ -147,6 +148,44 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
             files: vec![ModelFileSpec {
                 filename: "silero_vad.onnx".into(),
                 url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx".into(),
+                sha256: None,
+            }],
+        },
+        ModelCatalogEntry {
+            id: "paddle-ocr-v5-mobile".into(),
+            name: "PaddleOCR v5 (ONNX · CJK + English · No OS Packs)".into(),
+            kind: ModelKind::OcrPaddle,
+            description: "Pure-Rust local PaddleOCR v5 (DBNet + SVTR). Reads CJK, English, game HUDs & subtitles with zero Windows Language Packs.".into(),
+            approx_size_mb: 165,
+            mobile_friendly: true,
+            files: vec![
+                ModelFileSpec {
+                    filename: "det.onnx".into(),
+                    url: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v5/det.onnx".into(),
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    filename: "rec.onnx".into(),
+                    url: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/chinese/rec.onnx".into(),
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    filename: "dict.txt".into(),
+                    url: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/chinese/dict.txt".into(),
+                    sha256: None,
+                },
+            ],
+        },
+        ModelCatalogEntry {
+            id: "hy-mt1.5-1.8b-q4_k_m".into(),
+            name: "HY-MT1.5 1.8B (Dedicated Translator · GGUF Q4_K_M)".into(),
+            kind: ModelKind::TranslateGguf,
+            description: "Tencent's dedicated lightweight multilingual translator (~1.1 GB). Faster and sharper than general small LLMs.".into(),
+            approx_size_mb: 1120,
+            mobile_friendly: true,
+            files: vec![ModelFileSpec {
+                filename: "HY-MT1.5-1.8B-Q4_K_M.gguf".into(),
+                url: "https://huggingface.co/bartowski/tencent_HY-MT1.5-1.8B-GGUF/resolve/main/tencent_HY-MT1.5-1.8B-Q4_K_M.gguf".into(),
                 sha256: None,
             }],
         },

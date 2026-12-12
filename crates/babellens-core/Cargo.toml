@@ -8,6 +8,8 @@ license.workspace = true
 default = []
 # Enable native local ONNX/Qwen3-ASR inference via sherpa-onnx
 local-sherpa = ["dep:sherpa-onnx"]
+# Enable pure-Rust local PaddleOCR v5 ONNX inference via pure-onnx-ocr
+local-paddle-ocr = ["dep:pure-onnx-ocr"]
 
 [dependencies]
 anyhow.workspace = true
@@ -28,6 +30,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 sherpa-onnx = { version = "1.12", optional = true }
+pure-onnx-ocr = { version = "0.3", optional = true }
 
 [dev-dependencies]
 wiremock = "0.6"

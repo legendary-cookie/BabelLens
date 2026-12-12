@@ -538,6 +538,11 @@ pub fn build_translate_provider(cfg: &AppConfig) -> Result<Box<dyn TranslateProv
                 cfg.translate.system_prompt.clone(),
             )?))
         }
+        TranslateBackendKind::DeepSeek => Ok(Box::new(OpenAiCompatTranslator::new(
+            format!("deepseek:{}", cfg.translate.deepseek.model),
+            cfg.translate.deepseek.clone(),
+            cfg.translate.system_prompt.clone(),
+        )?)),
         TranslateBackendKind::OpenAi => Ok(Box::new(OpenAiCompatTranslator::new(
             format!("openai:{}", cfg.translate.openai.model),
             cfg.translate.openai.clone(),

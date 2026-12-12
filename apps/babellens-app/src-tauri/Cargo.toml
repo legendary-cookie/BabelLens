@@ -32,3 +32,4 @@ babellens-capture-win = { path = "../../../crates/babellens-capture-win" }
 [features]
 default = []
 local-sherpa = ["babellens-core/local-sherpa"]
+local-paddle-ocr = ["babellens-core/local-paddle-ocr"]

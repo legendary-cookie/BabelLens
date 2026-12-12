@@ -314,3 +314,97 @@ fn parse_vlm_output(
         timestamp: Utc::now(),
     }
 }
+
+/// Run pure-Rust local PaddleOCR v5 ONNX on a PNG-encoded screen frame.
+/// Requires the `paddle-ocr-v5-mobile` model (`det.onnx`, `rec.onnx`, `dict.txt`) in `model_dir`.
+pub fn recognize_paddle_ocr_png(
+    model_dir: &std::path::Path,
+    png_bytes: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+) -> Result<Vec<OcrTextBlock>> {
+    #[cfg(feature = "local-paddle-ocr")]
+    {
+        use std::sync::{Mutex, OnceLock};
+
+        let det_path = model_dir.join("det.onnx");
+        let rec_path = model_dir.join("rec.onnx");
+        let dict_path = model_dir.join("dict.txt");
+        if !det_path.exists() || !rec_path.exists() || !dict_path.exists() {
+            return Err(BabelError::ModelNotInstalled("paddle-ocr-v5-mobile".into()));
+        }
+
+        static ENGINE: OnceLock<Mutex<Option<pure_onnx_ocr::OcrEngine>>> = OnceLock::new();
+        let slot = ENGINE.get_or_init(|| Mutex::new(None));
+        let mut guard = slot.lock().map_err(|_| BabelError::Provider {
+            provider: "paddle-ocr".into(),
+            message: "PaddleOCR mutex poisoned".into(),
+        })?;
+        if guard.is_none() {
+            let engine = pure_onnx_ocr::OcrEngineBuilder::new()
+                .det_model_path(&det_path)
+                .rec_model_path(&rec_path)
+                .dictionary_path(&dict_path)
+                .build()
+                .map_err(|e| BabelError::Provider {
+                    provider: "paddle-ocr".into(),
+                    message: format!("failed to load PaddleOCR v5 models: {e}"),
+                })?;
+            *guard = Some(engine);
+        }
+        let engine = guard.as_ref().expect("initialized above");
+        let results = engine
+            .run_from_bytes(png_bytes)
+            .map_err(|e| BabelError::Provider {
+                provider: "paddle-ocr".into(),
+                message: format!("PaddleOCR inference failed: {e}"),
+            })?;
+
+        let fw = frame_width.max(1) as f32;
+        let fh = frame_height.max(1) as f32;
+        let mut blocks = Vec::with_capacity(results.len());
+        for r in results {
+            if r.text.trim().is_empty() {
+                continue;
+            }
+            let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for pt in r.bounding_box.exterior().coords() {
+                min_x = min_x.min(pt.x as f32);
+                min_y = min_y.min(pt.y as f32);
+                max_x = max_x.max(pt.x as f32);
+                max_y = max_y.max(pt.y as f32);
+            }
+            let bounds = if min_x < max_x && min_y < max_y {
+                NormalizedRect {
+                    x: (min_x / fw).clamp(0.0, 1.0),
+                    y: (min_y / fh).clamp(0.0, 1.0),
+                    width: ((max_x - min_x) / fw).clamp(0.0, 1.0),
+                    height: ((max_y - min_y) / fh).clamp(0.0, 1.0),
+                }
+            } else {
+                NormalizedRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 0.1,
+                }
+            };
+            blocks.push(OcrTextBlock {
+                text: r.text,
+                translated_text: None,
+                bounds,
+                confidence: Some(r.confidence),
+            });
+        }
+        Ok(blocks)
+    }
+
+    #[cfg(not(feature = "local-paddle-ocr"))]
+    {
+        let _ = (model_dir, png_bytes, frame_width, frame_height);
+        Err(BabelError::FeatureDisabled(
+            "local-paddle-ocr feature is not enabled; build with `--features local-paddle-ocr`".into(),
+        ))
+    }
+}
