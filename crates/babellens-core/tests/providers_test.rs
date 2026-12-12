@@ -310,3 +310,50 @@ async fn conversation_mode_identifies_person1_and_person2() {
         other => panic!("expected speech item, got {other:?}"),
     }
 }
+
+#[test]
+fn all_pipeline_events_and_config_roundtrip_json_cleanly() {
+    let cfg = AppConfig::default();
+    let cfg_json = serde_json::to_string(&cfg).expect("AppConfig must serialize");
+    let _cfg_back: AppConfig = serde_json::from_str(&cfg_json).expect("AppConfig must deserialize");
+
+    let speech = FeedItem::Speech {
+        id: uuid::Uuid::new_v4(),
+        speaker: babellens_core::SpeakerRole::Person1,
+        speaker_label: "Person 1".into(),
+        transcript: "Hello".into(),
+        translation: Some("こんにちは".into()),
+        source_language: Some("en".into()),
+        target_language: "ja".into(),
+        stt_provider: "local:qwen3-asr-0.6b".into(),
+        translate_provider: Some("local-gguf".into()),
+        latency: babellens_core::LatencyMetrics::default(),
+        timestamp: Utc::now(),
+    };
+    let events = vec![
+        babellens_core::PipelineEvent::FeedItem { item: speech },
+        babellens_core::PipelineEvent::AudioLevel {
+            speaker: babellens_core::SpeakerRole::Person2,
+            rms: 0.12,
+        },
+        babellens_core::PipelineEvent::OverlayUpdate {
+            blocks: vec![],
+            subtitle: Some("Test".into()),
+            target_rect: None,
+        },
+        babellens_core::PipelineEvent::StatusChanged {
+            audio_running: true,
+            vision_running: false,
+            conversation_running: true,
+            message: "ok".into(),
+        },
+    ];
+
+    for evt in events {
+        let json = serde_json::to_string(&evt).expect("PipelineEvent must serialize");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(parsed.get("type").is_some(), "missing type tag: {json}");
+        let _back: babellens_core::PipelineEvent =
+            serde_json::from_str(&json).expect("PipelineEvent must deserialize");
+    }
+}

@@ -197,7 +197,8 @@ export type FeedItem =
     };
 
 export type PipelineEvent =
-  | ({ type: "feed_item" } & FeedItem)
+  | { type: "feed_item"; item: FeedItem }
+  | { type: "audio_level"; speaker: SpeakerRole; rms: number }
   | {
       type: "overlay_update";
       blocks: OcrTextBlock[];

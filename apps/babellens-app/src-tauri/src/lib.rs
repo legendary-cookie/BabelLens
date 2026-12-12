@@ -22,8 +22,8 @@ use babellens_core::{
 #[cfg(windows)]
 use chrono::Utc;
 #[cfg(desktop)]
-use tauri::{PhysicalPosition, PhysicalSize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, State};
 #[cfg(windows)]
 use tokio::sync::mpsc;
 use tokio::sync::Mutex;
@@ -190,7 +190,13 @@ async fn spawn_windows_audio_stream(
     let pipeline = state.pipeline.clone();
     let task = tokio::spawn(async move {
         let mut segmenter = EnergySegmenter::new(16_000, 0.015, 500, max_chunk_ms);
+        let mut last_meter = Instant::now();
         while let Some(samples) = rx.recv().await {
+            if last_meter.elapsed() >= Duration::from_millis(85) {
+                let rms = babellens_core::audio::rms_energy(&samples);
+                pipeline.emit(PipelineEvent::AudioLevel { speaker, rms });
+                last_meter = Instant::now();
+            }
             if let Some(utterance) = segmenter.push(&samples) {
                 let chunk = AudioChunk {
                     samples: utterance,
@@ -348,6 +354,24 @@ async fn emit_status(state: &RuntimeState, message: &str) {
     });
 }
 
+fn resolve_default_visual_target(cfg: &AppConfig) -> Result<VisualTarget, String> {
+    if let Some(t) = cfg.isolation.visual_target.clone() {
+        return Ok(t);
+    }
+    #[cfg(windows)]
+    {
+        let monitors = babellens_capture_win::targets::list_monitors().map_err(|e| e.to_string())?;
+        if let Some(primary) = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first()) {
+            return Ok(VisualTarget::Monitor {
+                id: primary.id.clone(),
+                name: primary.name.clone(),
+                rect: primary.rect,
+            });
+        }
+    }
+    Err("No display or window target available".to_string())
+}
+
 #[tauri::command]
 async fn capture_once(
     app: AppHandle,
@@ -355,9 +379,10 @@ async fn capture_once(
     override_target: Option<VisualTarget>,
 ) -> Result<Option<FeedItem>, String> {
     let cfg = state.pipeline.config().await;
-    let target = override_target
-        .or(cfg.isolation.visual_target.clone())
-        .ok_or_else(|| "Select a Window, Monitor, or Region target first".to_string())?;
+    let target = match override_target {
+        Some(t) => t,
+        None => resolve_default_visual_target(&cfg)?,
+    };
 
     run_single_vision_pass(&app, &state.pipeline, &cfg, &target, None)
         .await
@@ -371,11 +396,7 @@ async fn start_live_vision(
 ) -> Result<(), String> {
     stop_vision_inner(&state).await;
     let cfg = state.pipeline.config().await;
-    let target = cfg
-        .isolation
-        .visual_target
-        .clone()
-        .ok_or_else(|| "Select a Window, Monitor, or Region target before starting Live Vision".to_string())?;
+    let target = resolve_default_visual_target(&cfg)?;
 
     sync_overlay_rect(&app, &target);
 
@@ -631,10 +652,15 @@ async fn toggle_overlay(
         if should_show {
             let cfg = state.pipeline.config().await;
             apply_overlay_settings(&app, &cfg);
-            if let Some(target) = &cfg.isolation.visual_target {
-                sync_overlay_rect(&app, target);
+            if let Ok(target) = resolve_default_visual_target(&cfg) {
+                sync_overlay_rect(&app, &target);
             }
             win.show().map_err(|e| e.to_string())?;
+            state.pipeline.emit(PipelineEvent::OverlayUpdate {
+                blocks: Vec::new(),
+                subtitle: Some("BabelLens Overlay · Click-through active".into()),
+                target_rect: None,
+            });
         } else {
             win.hide().map_err(|e| e.to_string())?;
         }
@@ -754,12 +780,13 @@ pub fn run() {
         vision_task: Mutex::new(None),
     };
 
-    let mut builder = tauri::Builder::default().manage(state);
-
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
-    }
+    let builder = tauri::Builder::default()
+        .manage(state)
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = tauri::Builder::default().manage(state);
 
     builder
         .setup(move |app| {

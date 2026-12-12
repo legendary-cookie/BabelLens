@@ -94,7 +94,7 @@ impl Pipeline {
         }
         h.push_back(item.clone());
         drop(h);
-        self.emit(PipelineEvent::FeedItem(item));
+        self.emit(PipelineEvent::FeedItem { item });
     }
 
     /// Translate text with LRU cache lookup using the warm cached translator.

@@ -187,7 +187,13 @@ pub enum FeedItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PipelineEvent {
-    FeedItem(FeedItem),
+    FeedItem {
+        item: FeedItem,
+    },
+    AudioLevel {
+        speaker: SpeakerRole,
+        rms: f32,
+    },
     OverlayUpdate {
         blocks: Vec<OcrTextBlock>,
         subtitle: Option<String>,
