@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -78,6 +78,30 @@ declare global {
 }
 
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const pendingAndroidTr = new Map<string, (val: string | null) => void>();
+
+function translateWithAndroidMlKit(
+  text: string,
+  srcLang: string,
+  dstLang: string
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!window.BabelAndroid?.translateOnDevice) {
+      resolve(null);
+      return;
+    }
+    const id = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    pendingAndroidTr.set(id, resolve);
+    window.BabelAndroid.translateOnDevice(id, text, srcLang || "auto", dstLang || "en");
+    setTimeout(() => {
+      if (pendingAndroidTr.has(id)) {
+        pendingAndroidTr.delete(id);
+        resolve(null);
+      }
+    }, 12000);
+  });
+}
 
 const PREVIEW_CONFIG: AppConfig = {
   ui_language: "en",
@@ -219,29 +243,39 @@ export default function App() {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
 
-  const speakText = useCallback(
-    (text: string, langCode: string) => {
-      const clean = text.trim();
-      if (!clean) return;
-      const rate = cfg?.tts?.rate ?? 1.0;
-      if (window.BabelAndroid?.speak) {
-        window.BabelAndroid.speak(clean, langCode || "en", rate);
-        return;
+  const cfgRef = useRef<AppConfig | null>(null);
+  cfgRef.current = cfg;
+  const statusRef = useRef<RuntimeStatus>(status);
+  statusRef.current = status;
+
+  const uiLang = cfg?.ui_language ?? "en";
+  const { t, isRtl } = useMemo(() => createTranslator(uiLang), [uiLang]);
+
+  useEffect(() => {
+    document.documentElement.dir = isRtl ? "rtl" : "ltr";
+    document.documentElement.lang = uiLang;
+  }, [isRtl, uiLang]);
+
+  const speakText = useCallback((text: string, langCode: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const rate = cfgRef.current?.tts?.rate ?? 1.0;
+    if (window.BabelAndroid?.speak) {
+      window.BabelAndroid.speak(clean, langCode || "en", rate);
+      return;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(clean);
+        if (langCode && langCode !== "auto") u.lang = langCode;
+        u.rate = rate;
+        window.speechSynthesis.speak(u);
+      } catch {
+        // ignore speech synthesis errors
       }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        try {
-          window.speechSynthesis.cancel();
-          const u = new SpeechSynthesisUtterance(clean);
-          if (langCode && langCode !== "auto") u.lang = langCode;
-          u.rate = rate;
-          window.speechSynthesis.speak(u);
-        } catch {
-          // ignore speech synthesis errors
-        }
-      }
-    },
-    [cfg?.tts?.rate]
-  );
+    }
+  }, []);
 
   const notify = useCallback((kind: "info" | "err", text: string) => {
     setNotice({ kind, text });
@@ -347,28 +381,9 @@ export default function App() {
       const p = event.payload;
       if (p.type === "feed_item") {
         setFeed((prev) => [p.item, ...prev].slice(0, 250));
-        if (p.item.modality === "speech" && p.item.translation) {
-          setCfg((cur) => {
-            if (cur?.tts?.enabled && p.item.modality === "speech" && p.item.translation) {
-              const txt = p.item.translation;
-              const lang = p.item.target_language;
-              const rate = cur.tts.rate ?? 1.0;
-              if (window.BabelAndroid?.speak) {
-                window.BabelAndroid.speak(txt, lang || "en", rate);
-              } else if ("speechSynthesis" in window) {
-                try {
-                  window.speechSynthesis.cancel();
-                  const u = new SpeechSynthesisUtterance(txt);
-                  if (lang && lang !== "auto") u.lang = lang;
-                  u.rate = rate;
-                  window.speechSynthesis.speak(u);
-                } catch {
-                  // ignore
-                }
-              }
-            }
-            return cur;
-          });
+        const cur = cfgRef.current;
+        if (cur?.tts?.enabled && p.item.modality === "speech" && p.item.translation) {
+          speakText(p.item.translation, p.item.target_language);
         }
       } else if (p.type === "audio_level") {
         const pct = Math.min(100, Math.round(p.rms * 420));
@@ -393,6 +408,10 @@ export default function App() {
 
     const unlistenDl = listen<DownloadProgress>("model-download-progress", (e) => {
       setDlProgress((prev) => ({ ...prev, [e.payload.model_id]: e.payload }));
+    });
+
+    const unlistenLocalSrv = listen<LocalServerStatus>("local-server-status", (e) => {
+      setLocalServer(e.payload);
     });
 
     const unlistenHotkeys = listen<string>("hotkey-triggered", (e) => {
@@ -427,7 +446,7 @@ export default function App() {
         notify("err", "Could not initialize Android microphone.");
       }
     };
-    const pendingAndroidTr = new Map<string, (val: string | null) => void>();
+
     window.__BABEL_ANDROID_TRANSLATE_RES__ = (
       reqId: string,
       translated: string | null,
@@ -439,73 +458,99 @@ export default function App() {
       resolve?.(translated);
     };
 
-    const translateWithAndroidMlKit = (
-      text: string,
-      srcLang: string,
-      dstLang: string
-    ): Promise<string | null> =>
-      new Promise((resolve) => {
-        if (!window.BabelAndroid?.translateOnDevice) {
-          resolve(null);
-          return;
-        }
-        const id = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        pendingAndroidTr.set(id, resolve);
-        window.BabelAndroid.translateOnDevice(id, text, srcLang, dstLang);
-        setTimeout(() => {
-          if (pendingAndroidTr.has(id)) {
-            pendingAndroidTr.delete(id);
-            resolve(null);
-          }
-        }, 12000);
-      });
-
     window.__BABEL_ANDROID_TRANSCRIPT__ = (text: string, mode: string) => {
+      const c = cfgRef.current;
       const isConv = mode === "conversation";
-      setCfg((cur) => {
-        const useMlKit =
-          cur?.translate.enabled && cur?.translate.backend === "android_ml_kit";
-        const src = isConv
-          ? cur?.conversation.person1_language || "en"
-          : cur?.source_language && cur.source_language !== "auto"
-            ? cur.source_language
-            : "en";
-        const dst = isConv
-          ? cur?.conversation.person2_language || "en"
-          : cur?.target_language || "en";
+      const isAndroidNow = statusRef.current.platform === "android" || Boolean(window.BabelAndroid);
+      const useMlKit =
+        isAndroidNow &&
+        Boolean(c?.translate.enabled) &&
+        c?.translate.backend === "android_ml_kit";
 
-        const run = async () => {
-          const preTranslated = useMlKit
-            ? await translateWithAndroidMlKit(text, src, dst)
-            : null;
-          const item = await invoke<FeedItem | null>("submit_mobile_transcript", {
-            text,
-            conversationMode: isConv,
-            preTranslated,
-          });
-          if (item && item.modality === "speech" && window.BabelAndroid?.hasOverlayPermission?.()) {
-            const sub = item.translation || item.transcript;
-            if (sub) window.BabelAndroid.showOverlaySubtitle?.(sub);
+      const run = async () => {
+        let preTranslated: string | null = null;
+        if (useMlKit && c) {
+          if (isConv) {
+            const p1 = c.conversation.person1_language || "en";
+            const p2 = c.conversation.person2_language || "en";
+            if (c.conversation.auto_detect_speaker) {
+              let res = await translateWithAndroidMlKit(text, "auto", p2);
+              if (!res || res.trim() === text.trim()) {
+                res = await translateWithAndroidMlKit(text, "auto", p1);
+              }
+              preTranslated = res;
+            } else {
+              const isP1 = c.conversation.active_speaker !== "person2";
+              preTranslated = await translateWithAndroidMlKit(
+                text,
+                isP1 ? p1 : p2,
+                isP1 ? p2 : p1
+              );
+            }
+          } else {
+            const src = c.source_language || "auto";
+            const dst = c.target_language || "en";
+            preTranslated = await translateWithAndroidMlKit(text, src, dst);
           }
-        };
-        run().catch((e) => notify("err", String(e)));
-        return cur;
-      });
+        }
+        const item = await invoke<FeedItem | null>("submit_mobile_transcript", {
+          text,
+          conversationMode: isConv,
+          preTranslated,
+        });
+        if (item && item.modality === "speech" && window.BabelAndroid?.hasOverlayPermission?.()) {
+          const sub = item.translation || item.transcript;
+          if (sub) window.BabelAndroid.showOverlaySubtitle?.(sub);
+        }
+      };
+      run().catch((e) => notify("err", String(e)));
     };
 
     window.__BABEL_ANDROID_OCR__ = (json: string, width: number, height: number) => {
-      invoke<FeedItem | null>("submit_mobile_ocr_blocks", { blocksJson: json, width, height })
-        .then((item) => {
-          if (!item) {
-            notify("info", "No readable text detected on screen");
-          } else if (item.modality === "vision") {
-            const sub = item.result.translated_full_text || item.result.full_text;
-            if (sub && window.BabelAndroid?.hasOverlayPermission?.()) {
-              window.BabelAndroid.showOverlaySubtitle?.(sub);
+      const c = cfgRef.current;
+      const isAndroidNow = statusRef.current.platform === "android" || Boolean(window.BabelAndroid);
+      const useMlKit =
+        isAndroidNow &&
+        Boolean(c?.translate.enabled) &&
+        c?.translate.backend === "android_ml_kit";
+
+      const run = async () => {
+        let preTranslatedTexts: string[] | null = null;
+        if (useMlKit && c) {
+          try {
+            const parsed = JSON.parse(json) as Array<{ text?: string }>;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              const src = c.source_language || "auto";
+              const dst = c.target_language || "en";
+              preTranslatedTexts = await Promise.all(
+                parsed.map(async (b) => {
+                  const raw = (b.text ?? "").trim();
+                  if (!raw) return "";
+                  const tr = await translateWithAndroidMlKit(raw, src, dst);
+                  return tr ?? raw;
+                })
+              );
             }
+          } catch {
+            // fallback to backend if JSON parsing fails
           }
-        })
-        .catch((e) => notify("err", String(e)));
+        }
+        const item = await invoke<FeedItem | null>("submit_mobile_ocr_blocks", {
+          blocksJson: json,
+          width,
+          height,
+          preTranslatedTexts,
+        });
+        if (!item) {
+          notify("info", "No readable text detected on screen");
+        } else if (item.modality === "vision") {
+          const sub = item.result.translated_full_text || item.result.full_text;
+          if (sub && window.BabelAndroid?.hasOverlayPermission?.()) {
+            window.BabelAndroid.showOverlaySubtitle?.(sub);
+          }
+        }
+      };
+      run().catch((e) => notify("err", String(e)));
     };
     window.__BABEL_ANDROID_OCR_ERR__ = (err: string) => {
       notify("err", err);
@@ -514,6 +559,7 @@ export default function App() {
     return () => {
       unlistenPipe.then((f) => f());
       unlistenDl.then((f) => f());
+      unlistenLocalSrv.then((f) => f());
       unlistenHotkeys.then((f) => f());
       delete window.__BABEL_ANDROID_PCM__;
       delete window.__BABEL_ANDROID_MIC_STATE__;
@@ -522,7 +568,7 @@ export default function App() {
       delete window.__BABEL_ANDROID_OCR__;
       delete window.__BABEL_ANDROID_OCR_ERR__;
     };
-  }, [handleCaptureOnce, handleToggleOverlay, notify, refreshModels, refreshTargets]);
+  }, [handleCaptureOnce, handleToggleOverlay, notify, refreshModels, refreshTargets, speakText]);
 
   const updateConfig = async (next: AppConfig) => {
     setCfg(next);
@@ -701,7 +747,29 @@ export default function App() {
     const text = convDraft;
     setConvDraft("");
     try {
-      await invoke("send_conversation_text", { speaker: convSpeaker, text });
+      const c = cfgRef.current;
+      const isAndroidNow = statusRef.current.platform === "android";
+      let preTranslated: string | null = null;
+      if (
+        isAndroidNow &&
+        c?.translate.enabled &&
+        c.translate.backend === "android_ml_kit"
+      ) {
+        const srcLang =
+          convSpeaker === "person1"
+            ? c.conversation.person1_language
+            : c.conversation.person2_language;
+        const dstLang =
+          convSpeaker === "person1"
+            ? c.conversation.person2_language
+            : c.conversation.person1_language;
+        preTranslated = await translateWithAndroidMlKit(text, srcLang, dstLang);
+      }
+      await invoke("send_conversation_text", {
+        speaker: convSpeaker,
+        text,
+        preTranslated,
+      });
     } catch (e) {
       notify("err", String(e));
     }
@@ -724,6 +792,26 @@ export default function App() {
     setTesting(true);
     setTestResult(null);
     try {
+      const c = cfgRef.current;
+      if (
+        statusRef.current.platform === "android" &&
+        c?.translate.backend === "android_ml_kit"
+      ) {
+        const dst = c.target_language === "en" ? "es" : c.target_language;
+        const t0 = performance.now();
+        const translated = await translateWithAndroidMlKit(
+          "Hello, BabelLens is ready.",
+          "en",
+          dst
+        );
+        const ms = Math.round(performance.now() - t0);
+        if (translated) {
+          setTestResult(`${ms}ms · "${translated}"`);
+        } else {
+          setTestResult("Android ML Kit translation timed out or unavailable");
+        }
+        return;
+      }
       const res = await invoke<{
         translated_text: string;
         provider: string;
@@ -892,7 +980,15 @@ export default function App() {
 
   const isListenActive = status.audio_running && !status.conversation_running;
   const isAndroid = status.platform === "android";
-  const { t, isRtl } = createTranslator(cfg.ui_language);
+  const arrowGlyph = isRtl ? "←" : "→";
+  const viewLabel =
+    view === "listen"
+      ? t("listen")
+      : view === "conversation"
+        ? t("conversation")
+        : view === "lens"
+          ? t("lens")
+          : t("preferences");
 
   return (
     <div
@@ -908,7 +1004,7 @@ export default function App() {
           </span>
         </div>
         <span className="text-[11px] font-mono-num text-[#6E6E75] uppercase">
-          {view}
+          {viewLabel}
         </span>
       </div>
 
@@ -1022,7 +1118,7 @@ export default function App() {
         ) : (
         <div className="px-2.5 space-y-2.5 pt-4 border-t border-white/[0.06]">
           <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
-            <span>Target</span>
+            <span>{t("target")}</span>
             <span
               className="font-mono-num text-[#B4B4BA] truncate max-w-[110px]"
               title={activeTargetLabel}
@@ -1045,7 +1141,7 @@ export default function App() {
               }`}
               title="Hide BabelLens from OBS, Zoom, Google Meet, VooV, Discord"
             >
-              {cfg.window.hide_from_capture ? "Hidden" : "Stealth"}
+              {cfg.window.hide_from_capture ? t("hidden") : t("stealth")}
             </button>
             <button
               onClick={() => {
@@ -1066,7 +1162,7 @@ export default function App() {
               }`}
               title="See-through BabelLens window floating above other apps (configurable opacity + Always on Top)"
             >
-              {cfg.window.always_on_top && cfg.window.opacity < 0.95 ? "Glass On" : "Glass"}
+              {cfg.window.always_on_top && cfg.window.opacity < 0.95 ? t("glassOn") : t("glass")}
             </button>
           </div>
           {cfg.window.always_on_top && cfg.window.opacity < 0.95 && (
@@ -1085,7 +1181,7 @@ export default function App() {
                 className="flex-1 h-1 accent-[#D95D39]"
                 title="Adjust Glass opacity"
               />
-              <span className="text-[10px] font-mono-num text-[#8B8B90] w-7 text-right">
+              <span className="text-[10px] font-mono-num text-[#8B8B90] w-7 text-end">
                 {Math.round(cfg.window.opacity * 100)}%
               </span>
             </div>
@@ -1096,7 +1192,7 @@ export default function App() {
               className="flex-1 py-1.5 rounded-md text-[12px] font-medium bg-[#18181C] hover:bg-[#222228] text-[#E4E3DF] transition cursor-pointer active:scale-[0.98]"
               title="Snip target (Ctrl+Shift+T)"
             >
-              Snip
+              {t("snip")}
             </button>
             <button
               onClick={handleToggleOverlay}
@@ -1107,7 +1203,7 @@ export default function App() {
               }`}
               title="Toggle overlay (Ctrl+Shift+O)"
             >
-              Overlay
+              {t("overlay")}
             </button>
           </div>
         </div>
@@ -1118,7 +1214,7 @@ export default function App() {
       <main className="flex-1 flex flex-col min-w-0 bg-[#0A0A0B] overflow-hidden relative">
         {notice && (
           <div
-            className={`absolute top-4 right-6 z-50 px-3.5 py-2 rounded-lg text-xs font-medium backdrop-blur-md transition ${
+            className={`absolute top-4 end-6 z-50 px-3.5 py-2 rounded-lg text-xs font-medium backdrop-blur-md transition ${
               notice.kind === "err"
                 ? "bg-[#2A1412]/95 text-[#FCA5A5] border border-[#5B211C]"
                 : "bg-[#18181C]/95 text-[#E4E3DF] border border-white/10"
@@ -1161,8 +1257,8 @@ export default function App() {
                       }}
                       className="bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs text-[#E4E3DF] focus:outline-none max-w-[180px]"
                     >
-                      <option value="microphone">Microphone</option>
-                      <option value="system_loopback">All System Audio</option>
+                      <option value="microphone">{t("microphone")}</option>
+                      <option value="system_loopback">{t("allSystemAudio")}</option>
                       <optgroup label="Isolated App (.exe)">
                         {processes.map((p) => (
                           <option key={p.pid} value={`pid:${p.pid}`}>
@@ -1184,7 +1280,7 @@ export default function App() {
                   </>
                 ) : (
                   <span className="px-2.5 py-1 rounded-lg bg-[#141417] text-xs text-[#B4B4BA]">
-                    Microphone
+                    {t("microphone")}
                   </span>
                 )}
 
@@ -1193,11 +1289,16 @@ export default function App() {
                     value={cfg.source_language}
                     onChange={(code) => updateConfig({ ...cfg, source_language: code })}
                     allowAuto
+                    searchPlaceholder={t("searchLanguages")}
+                    noMatchLabel={t("noMatch")}
+                    autoDetectLabel={t("autoDetect")}
                   />
-                  <span className="text-[#5C5C62] text-xs">→</span>
+                  <span className="text-[#5C5C62] text-xs">{arrowGlyph}</span>
                   <LanguagePicker
                     value={cfg.target_language}
                     onChange={(code) => updateConfig({ ...cfg, target_language: code })}
+                    searchPlaceholder={t("searchLanguages")}
+                    noMatchLabel={t("noMatch")}
                   />
                 </div>
               </div>
@@ -1211,7 +1312,7 @@ export default function App() {
                     }}
                     className="text-xs text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
                   >
-                    Clear
+                    {t("clear")}
                   </button>
                 )}
                 <button
@@ -1222,26 +1323,26 @@ export default function App() {
                       : "bg-[#D95D39] hover:bg-[#E56A46] text-white"
                   }`}
                 >
-                  {isListenActive ? "Stop Listening" : "Start Listening"}
+                  {isListenActive ? t("stopListening") : t("startListening")}
                 </button>
               </div>
             </header>
 
             {isAndroid && !androidMicOk && (
               <div className="px-4 py-2.5 bg-[#2A1412]/80 border-b border-[#5B211C] flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-[#FCA5A5]">Microphone permission is required to listen.</span>
+                <span className="text-[#FCA5A5]">{t("micPermissionRequired")}</span>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => window.BabelAndroid?.requestAudioPermission?.()}
                     className="px-2.5 py-1 rounded-md bg-[#D95D39] text-white font-medium cursor-pointer"
                   >
-                    Allow Mic
+                    {t("allowMic")}
                   </button>
                   <button
                     onClick={() => window.BabelAndroid?.openAppSettings?.()}
                     className="px-2.5 py-1 rounded-md bg-[#18181C] text-[#E4E3DF] font-medium cursor-pointer"
                   >
-                    App Settings
+                    {t("appSettings")}
                   </button>
                 </div>
               </div>
@@ -1262,11 +1363,10 @@ export default function App() {
                   <div className="my-auto flex flex-col items-center text-center py-16">
                     <ZigguratMark size="lg" />
                     <h2 className="mt-6 text-lg font-medium tracking-[-0.02em] text-[#F4F3F0]">
-                      Listen & auto-translate any language.
+                      {t("listenHeroTitle")}
                     </h2>
                     <p className="mt-2 text-[13px] text-[#8B8B90] max-w-sm leading-relaxed">
-                      Pick Microphone, an Isolated App, or System Audio above. With Auto Detect on,
-                      BabelLens identifies the language and translates automatically.
+                      {t("listenHeroDesc")}
                     </p>
                   </div>
                 ) : (
@@ -1301,7 +1401,7 @@ export default function App() {
                                 copyText(item.id, item.translation || item.transcript)
                               }
                               className="opacity-60 sm:opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
-                              title="Copy"
+                              title={t("copy")}
                             >
                               {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
                             </button>
@@ -1330,7 +1430,7 @@ export default function App() {
             <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <LanguagePicker
-                  labelPrefix="Person 1"
+                  labelPrefix={t("person1")}
                   value={cfg.conversation.person1_language}
                   onChange={(code) =>
                     updateConfig({
@@ -1338,6 +1438,8 @@ export default function App() {
                       conversation: { ...cfg.conversation, person1_language: code },
                     })
                   }
+                  searchPlaceholder={t("searchLanguages")}
+                  noMatchLabel={t("noMatch")}
                 />
                 <button
                   onClick={swapConversationLanguages}
@@ -1347,7 +1449,7 @@ export default function App() {
                   <ArrowsLeftRight size={14} />
                 </button>
                 <LanguagePicker
-                  labelPrefix="Person 2"
+                  labelPrefix={t("person2")}
                   value={cfg.conversation.person2_language}
                   onChange={(code) =>
                     updateConfig({
@@ -1355,6 +1457,8 @@ export default function App() {
                       conversation: { ...cfg.conversation, person2_language: code },
                     })
                   }
+                  searchPlaceholder={t("searchLanguages")}
+                  noMatchLabel={t("noMatch")}
                 />
               </div>
 
@@ -1369,7 +1473,7 @@ export default function App() {
                   title="Face-to-Face split view (flips top side 180° in portrait or side-by-side in landscape)"
                 >
                   <SplitVertical size={14} />
-                  {faceToFace ? "Exit Split" : "Face-to-Face"}
+                  {faceToFace ? t("exitSplit") : t("faceToFace")}
                 </button>
 
                 {!isAndroid && (
@@ -1387,7 +1491,7 @@ export default function App() {
                           : "text-[#6E6E75] hover:text-[#B4B4BA]"
                       }`}
                     >
-                      Call (Mic + App)
+                      {t("callMode")}
                     </button>
                     <button
                       onClick={() =>
@@ -1402,7 +1506,7 @@ export default function App() {
                           : "text-[#6E6E75] hover:text-[#B4B4BA]"
                       }`}
                     >
-                      In-Person (1 Mic)
+                      {t("inPersonMode")}
                     </button>
                   </div>
                 )}
@@ -1415,21 +1519,21 @@ export default function App() {
                       : "bg-[#D95D39] hover:bg-[#E56A46] text-white"
                   }`}
                 >
-                  {status.conversation_running ? "Stop" : "Start Conversation"}
+                  {status.conversation_running ? t("stop") : t("startConversation")}
                 </button>
               </div>
             </header>
 
             {/* Clear Mode Bar */}
-            <div className="px-8 py-2 border-b border-white/[0.04] bg-[#0D0D0F] flex items-center justify-between text-[11px] text-[#8B8B90]">
-              {cfg.conversation.dual_channel_windows ? (
+            <div className="px-4 md:px-8 py-2 border-b border-white/[0.04] bg-[#0D0D0F] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8B8B90]">
+              {!isAndroid && cfg.conversation.dual_channel_windows ? (
                 <span>
-                  <strong className="text-[#E4E3DF] font-medium">Call mode:</strong> Mic →{" "}
-                  {cfg.conversation.person1_name} · Isolated App ({activeTargetLabel}) →{" "}
-                  {cfg.conversation.person2_name}
+                  <strong className="text-[#E4E3DF] font-medium">{t("callMode")}:</strong>{" "}
+                  {t("microphone")} {arrowGlyph} {cfg.conversation.person1_name} · Isolated App (
+                  {activeTargetLabel}) {arrowGlyph} {cfg.conversation.person2_name}
                 </span>
               ) : (
-                <div className="flex items-center justify-between w-full gap-4">
+                <div className="flex flex-wrap items-center justify-between w-full gap-2">
                   <label className="flex items-center gap-2 cursor-pointer text-[#E4E3DF]">
                     <input
                       type="checkbox"
@@ -1445,9 +1549,7 @@ export default function App() {
                       }
                       className="accent-[#D95D39]"
                     />
-                    <span>
-                      Auto-detect Person 1 / Person 2 by spoken language (hands-free)
-                    </span>
+                    <span>{t("autoDetectSpeaker")}</span>
                   </label>
                   {!cfg.conversation.auto_detect_speaker && (
                     <div className="flex items-center gap-1.5">
@@ -1465,7 +1567,7 @@ export default function App() {
                             : "bg-[#18181C] text-[#8B8B90]"
                         }`}
                       >
-                        Person 1
+                        {t("person1")}
                       </button>
                       <button
                         onClick={() => {
@@ -1481,7 +1583,7 @@ export default function App() {
                             : "bg-[#18181C] text-[#8B8B90]"
                         }`}
                       >
-                        Person 2
+                        {t("person2")}
                       </button>
                     </div>
                   )}
@@ -1532,7 +1634,7 @@ export default function App() {
                           <p className="text-xl sm:text-2xl font-medium text-[#F4F3F0] leading-snug">
                             {latestForP2
                               ? latestForP2.translation || latestForP2.transcript
-                              : "Waiting for Person 1…"}
+                              : t("waitingForPerson1")}
                           </p>
                           {latestForP2?.translation && (
                             <p className="text-xs text-[#6E6E75]">{latestForP2.transcript}</p>
@@ -1547,7 +1649,7 @@ export default function App() {
                                 : "bg-[#D95D39] text-white"
                             }`}
                           >
-                            {status.conversation_running ? "Listening (Auto) · Tap to Stop" : "Tap to Speak"}
+                            {status.conversation_running ? t("listeningAuto") : t("tapToSpeak")}
                           </button>
                         </div>
                       </div>
@@ -1579,7 +1681,7 @@ export default function App() {
                           <p className="text-xl sm:text-2xl font-medium text-[#F4F3F0] leading-snug">
                             {latestForP1
                               ? latestForP1.translation || latestForP1.transcript
-                              : "Waiting for Person 2…"}
+                              : t("waitingForPerson2")}
                           </p>
                           {latestForP1?.translation && (
                             <p className="text-xs text-[#6E6E75]">{latestForP1.transcript}</p>
@@ -1594,7 +1696,7 @@ export default function App() {
                                 : "bg-[#D95D39] text-white"
                             }`}
                           >
-                            {status.conversation_running ? "Listening (Auto) · Tap to Stop" : "Tap to Speak"}
+                            {status.conversation_running ? t("listeningAuto") : t("tapToSpeak")}
                           </button>
                         </div>
                       </div>
@@ -1609,11 +1711,10 @@ export default function App() {
                   <div className="my-auto flex flex-col items-center text-center py-16">
                     <ZigguratMark size="lg" />
                     <h2 className="mt-6 text-lg font-medium tracking-[-0.02em] text-[#F4F3F0]">
-                      Two voices, one shared tongue.
+                      {t("convHeroTitle")}
                     </h2>
                     <p className="mt-2 text-[13px] text-[#8B8B90] max-w-sm leading-relaxed">
-                      In Call mode, Mic is Person 1 and your Isolated App is Person 2. In In-Person
-                      mode, BabelLens automatically detects who spoke by language.
+                      {isAndroid ? t("mobileConvHeroDesc") : t("convHeroDesc")}
                     </p>
                   </div>
                 ) : (
@@ -1628,8 +1729,8 @@ export default function App() {
                           <div
                             className={`max-w-[82%] ${
                               isP1
-                                ? "bg-[#151518] border-r-2 border-[#D95D39] rounded-l-xl rounded-tr-xl px-4 py-3 text-right"
-                                : "pl-3 border-l border-white/15 py-0.5 text-left"
+                                ? "bg-[#151518] border-e-2 border-[#D95D39] rounded-s-xl rounded-te-xl px-4 py-3 text-end"
+                                : "ps-3 border-s border-white/15 py-0.5 text-start"
                             }`}
                           >
                             <div
@@ -1651,6 +1752,7 @@ export default function App() {
                                   copyText(turn.id, turn.translation || turn.transcript)
                                 }
                                 className="opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
+                                title={t("copy")}
                               >
                                 {copiedId === turn.id ? <Check size={12} /> : <Copy size={12} />}
                               </button>
@@ -1674,28 +1776,28 @@ export default function App() {
             )}
 
             {!faceToFace && (
-            <div className="shrink-0 px-4 md:px-8 pb-4 md:pb-6 pt-2">
-              <div className="max-w-2xl mx-auto bg-[#141417] border border-white/[0.08] focus-within:border-white/[0.18] rounded-xl px-2 py-1.5 flex items-center gap-2 transition">
+            <div className="shrink-0 px-3 sm:px-4 md:px-8 pb-4 md:pb-6 pt-2 w-full max-w-full min-w-0">
+              <div className="w-full max-w-2xl mx-auto min-w-0 bg-[#141417] border border-white/[0.08] focus-within:border-white/[0.18] rounded-xl px-2 py-1.5 flex items-center gap-1.5 sm:gap-2 transition overflow-hidden">
                 <div className="flex items-center bg-[#0A0A0B] rounded-lg p-0.5 shrink-0">
                   <button
                     onClick={() => setConvSpeaker("person1")}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                    className={`px-2 sm:px-2.5 py-1 rounded-md text-xs sm:text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
                       convSpeaker === "person1"
                         ? "bg-[#222228] text-[#F4F3F0]"
                         : "text-[#6E6E75] hover:text-[#B4B4BA]"
                     }`}
                   >
-                    Person 1
+                    {t("person1")}
                   </button>
                   <button
                     onClick={() => setConvSpeaker("person2")}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                    className={`px-2 sm:px-2.5 py-1 rounded-md text-xs sm:text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
                       convSpeaker === "person2"
                         ? "bg-[#222228] text-[#F4F3F0]"
                         : "text-[#6E6E75] hover:text-[#B4B4BA]"
                     }`}
                   >
-                    Person 2
+                    {t("person2")}
                   </button>
                 </div>
 
@@ -1703,18 +1805,18 @@ export default function App() {
                   value={convDraft}
                   onChange={(e) => setConvDraft(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleSendConversation()}
-                  placeholder={`Write as ${
+                  placeholder={`${t("writeAs")} ${
                     convSpeaker === "person1"
                       ? cfg.conversation.person1_name
                       : cfg.conversation.person2_name
                   }…`}
-                  className="flex-1 bg-transparent text-[13px] text-[#F4F3F0] placeholder:text-[#5C5C62] px-2 py-1.5 focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-[13px] text-[#F4F3F0] placeholder:text-[#5C5C62] px-1.5 sm:px-2 py-1.5 focus:outline-none"
                 />
 
                 <button
                   onClick={handleSendConversation}
-                  className="p-2 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white transition cursor-pointer active:scale-[0.96]"
-                  title="Translate & send"
+                  className="p-2 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white transition cursor-pointer active:scale-[0.96] shrink-0"
+                  title={t("send")}
                 >
                   <PaperPlaneRight size={14} weight="fill" />
                 </button>
@@ -1733,41 +1835,53 @@ export default function App() {
                   value={cfg.source_language}
                   onChange={(code) => updateConfig({ ...cfg, source_language: code })}
                   allowAuto
+                  searchPlaceholder={t("searchLanguages")}
+                  noMatchLabel={t("noMatch")}
+                  autoDetectLabel={t("autoDetect")}
                 />
-                <span className="text-[#5C5C62] text-xs">→</span>
+                <span className="text-[#5C5C62] text-xs">{arrowGlyph}</span>
                 <LanguagePicker
                   value={cfg.target_language}
                   onChange={(code) => updateConfig({ ...cfg, target_language: code })}
+                  searchPlaceholder={t("searchLanguages")}
+                  noMatchLabel={t("noMatch")}
                 />
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  onClick={toggleVision}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    status.vision_running
-                      ? "bg-[#222228] text-[#F4F3F0]"
-                      : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
-                  }`}
-                >
-                  {status.vision_running ? <EyeSlash size={14} /> : <Eye size={14} />}
-                  {status.vision_running ? "Stop Watch" : "Live Watch"}
-                </button>
+                {!isAndroid && (
+                  <button
+                    onClick={toggleVision}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      status.vision_running
+                        ? "bg-[#222228] text-[#F4F3F0]"
+                        : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    {status.vision_running ? <EyeSlash size={14} /> : <Eye size={14} />}
+                    {status.vision_running ? t("stopWatch") : t("liveWatch")}
+                  </button>
+                )}
                 <button
                   onClick={handleCaptureOnce}
                   className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
                 >
-                  Snip Once
+                  {t("snipOnce")}
                 </button>
               </div>
             </header>
 
-            <div className="flex-1 grid grid-cols-1 md:grid-cols-[272px_1fr] overflow-hidden">
-              <div className="border-r border-white/[0.06] p-5 overflow-y-auto space-y-6">
+            <div
+              className={`flex-1 grid overflow-hidden ${
+                isAndroid ? "grid-cols-1" : "grid-cols-1 md:grid-cols-[272px_1fr]"
+              }`}
+            >
+              {!isAndroid && (
+              <div className="border-e border-white/[0.06] p-5 overflow-y-auto space-y-6">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
-                      Windows ({windows.length})
+                      {t("windows")} ({windows.length})
                     </span>
                     <button
                       onClick={refreshTargets}
@@ -1779,13 +1893,13 @@ export default function App() {
                   <div className="relative">
                     <MagnifyingGlass
                       size={13}
-                      className="text-[#5C5C62] absolute left-2.5 top-2.5"
+                      className="text-[#5C5C62] absolute start-2.5 top-2.5"
                     />
                     <input
                       value={windowSearch}
                       onChange={(e) => setWindowSearch(e.target.value)}
-                      placeholder="Filter…"
-                      className="w-full bg-[#141417] rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-[#F4F3F0] placeholder:text-[#5C5C62] focus:outline-none"
+                      placeholder={t("filterPlaceholder")}
+                      className="w-full bg-[#141417] rounded-lg ps-8 pe-2.5 py-1.5 text-xs text-[#F4F3F0] placeholder:text-[#5C5C62] focus:outline-none"
                     />
                   </div>
                   <div className="space-y-0.5 max-h-60 overflow-y-auto">
@@ -1797,7 +1911,7 @@ export default function App() {
                         <button
                           key={w.hwnd}
                           onClick={() => selectWindowTarget(w)}
-                          className={`w-full text-left px-2.5 py-2 rounded-lg transition cursor-pointer ${
+                          className={`w-full text-start px-2.5 py-2 rounded-lg transition cursor-pointer ${
                             selected
                               ? "bg-[#1A1A1E] text-[#F4F3F0]"
                               : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.03]"
@@ -1820,7 +1934,7 @@ export default function App() {
 
                 <div className="space-y-2">
                   <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
-                    Displays & Regions
+                    {t("displaysAndRegions")}
                   </span>
                   <div className="space-y-0.5">
                     {monitors.map((m) => {
@@ -1831,7 +1945,7 @@ export default function App() {
                         <button
                           key={m.id}
                           onClick={() => selectMonitorTarget(m)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono-num flex items-center justify-between cursor-pointer ${
+                          className={`w-full text-start px-2.5 py-1.5 rounded-lg text-xs font-mono-num flex items-center justify-between cursor-pointer ${
                             selected
                               ? "bg-[#1A1A1E] text-[#F4F3F0]"
                               : "text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03]"
@@ -1846,29 +1960,51 @@ export default function App() {
                     })}
                     <button
                       onClick={() => applyRegionPreset("subtitles")}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03] cursor-pointer"
+                      className="w-full text-start px-2.5 py-1.5 rounded-lg text-xs text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03] cursor-pointer"
                     >
                       Bottom Subtitle Strip
                     </button>
                     <button
                       onClick={() => applyRegionPreset("center")}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03] cursor-pointer"
+                      className="w-full text-start px-2.5 py-1.5 rounded-lg text-xs text-[#8B8B90] hover:text-[#F4F3F0] hover:bg-white/[0.03] cursor-pointer"
                     >
                       Center Focus Box
                     </button>
                   </div>
                 </div>
               </div>
+              )}
 
-              <div className="overflow-y-auto px-8 py-6 select-text">
+              <div className="overflow-y-auto px-4 md:px-8 py-6 select-text">
                 {visionFeed.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center">
-                    <p className="text-sm font-medium text-[#F4F3F0]">Isolated screen vision ready</p>
-                    <p className="mt-1.5 text-xs text-[#6E6E75] max-w-xs leading-relaxed">
-                      Pick a window or display on the left, then press{" "}
-                      <span className="font-mono-num text-[#B4B4BA]">Ctrl+Shift+T</span> to snip.
-                    </p>
-                  </div>
+                  isAndroid ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center px-4">
+                      <div className="w-full max-w-sm rounded-2xl bg-[#141417] border border-white/[0.08] p-6 flex flex-col items-center gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-[#D95D39]/15 text-[#D95D39] flex items-center justify-center">
+                          <Aperture size={22} />
+                        </div>
+                        <p className="text-sm font-medium text-[#F4F3F0]">
+                          {t("mobileLensTitle")}
+                        </p>
+                        <p className="text-xs text-[#8B8B90] leading-relaxed">
+                          {t("mobileLensHint")}
+                        </p>
+                        <button
+                          onClick={handleCaptureOnce}
+                          className="mt-1 px-4 py-2 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
+                        >
+                          {t("snipOnce")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="h-full flex flex-col items-center justify-center text-center">
+                      <p className="text-sm font-medium text-[#F4F3F0]">{t("lensHeroTitle")}</p>
+                      <p className="mt-1.5 text-xs text-[#6E6E75] max-w-xs leading-relaxed">
+                        {t("lensHeroDesc")}
+                      </p>
+                    </div>
+                  )
                 ) : (
                   <div className="max-w-3xl divide-y divide-white/[0.06]">
                     {visionFeed.map((item) => {
@@ -1944,14 +2080,14 @@ export default function App() {
                 {prefSection === "speech" && (
                   <>
                     <div className="pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-sm font-medium text-[#F4F3F0]">{t("uiLanguage")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">{t("uiLanguageDesc")}</div>
                       </div>
                       <select
                         value={cfg.ui_language || "en"}
                         onChange={(e) => updateConfig({ ...cfg, ui_language: e.target.value })}
-                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
                         {UI_LANGUAGES.map((l) => (
                           <option key={l.code} value={l.code}>
@@ -1962,7 +2098,7 @@ export default function App() {
                     </div>
 
                     <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-sm font-medium text-[#F4F3F0]">{t("transcriptModel")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           Local Qwen3-ASR (offline) or cloud/custom transcription endpoint
@@ -1976,7 +2112,7 @@ export default function App() {
                             stt: { ...cfg.stt, backend: e.target.value as SttBackendKind },
                           })
                         }
-                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0] focus:outline-none"
+                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0] focus:outline-none"
                       >
                         {isAndroid ? (
                           <option value="android_native_speech">
@@ -1997,9 +2133,9 @@ export default function App() {
 
                     {(cfg.stt.backend === "local_qwen3_asr" ||
                       cfg.stt.backend === "local_whisper") && (
-                      <div className="py-6 flex items-center justify-between gap-6">
-                        <div>
-                          <div className="text-sm font-medium text-[#F4F3F0]">Local Model</div>
+                      <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#F4F3F0]">{t("localModel")}</div>
                           <div className="text-xs text-[#6E6E75] mt-0.5">
                             Manage downloads in Local Models
                           </div>
@@ -2012,7 +2148,7 @@ export default function App() {
                               stt: { ...cfg.stt, local_model_id: e.target.value },
                             })
                           }
-                          className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                          className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                         >
                           <option value="qwen3-asr-0.6b">qwen3-asr-0.6b</option>
                           <option value="qwen3-asr-1.7b">qwen3-asr-1.7b</option>
@@ -2021,7 +2157,7 @@ export default function App() {
                     )}
 
                     {cfg.stt.backend === "open_ai" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">API Key</label>
                           <input
@@ -2059,7 +2195,7 @@ export default function App() {
                     )}
 
                     {cfg.stt.backend === "groq" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Groq API Key</label>
                           <input
@@ -2097,7 +2233,7 @@ export default function App() {
                     )}
 
                     {cfg.stt.backend === "gemini" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Gemini API Key</label>
                           <input
@@ -2129,7 +2265,7 @@ export default function App() {
                     )}
 
                     {cfg.stt.backend === "custom_open_ai_compat" && (
-                      <div className="py-6 grid grid-cols-3 gap-3">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Base URL</label>
                           <input
@@ -2187,8 +2323,10 @@ export default function App() {
                 {prefSection === "translate" && (
                   <>
                     <div className="pb-6 flex items-center justify-between gap-6">
-                      <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Auto-Translation</div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[#F4F3F0]">
+                          {t("autoTranslation")}
+                        </div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           Automatically translate every spoken utterance and screen capture
                         </div>
@@ -2202,13 +2340,15 @@ export default function App() {
                             translate: { ...cfg.translate, enabled: e.target.checked },
                           })
                         }
-                        className="accent-[#D95D39]"
+                        className="accent-[#D95D39] shrink-0"
                       />
                     </div>
 
-                    <div className="py-6 flex items-center justify-between gap-6">
-                      <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Translation Engine</div>
+                    <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[#F4F3F0]">
+                          {t("translationEngine")}
+                        </div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           Batched multi-line translation with local LRU cache
                         </div>
@@ -2224,7 +2364,7 @@ export default function App() {
                             },
                           })
                         }
-                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
                         {isAndroid && (
                           <option value="android_ml_kit">
@@ -2279,7 +2419,7 @@ export default function App() {
                     )}
 
                     {cfg.translate.backend === "custom_open_ai_compat" && (
-                      <div className="py-6 grid grid-cols-3 gap-3">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Base URL</label>
                           <input
@@ -2333,7 +2473,7 @@ export default function App() {
                     )}
 
                     {cfg.translate.backend === "deep_seek" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">DeepSeek API Key</label>
                           <input
@@ -2371,7 +2511,7 @@ export default function App() {
                     )}
 
                     {cfg.translate.backend === "open_ai" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">OpenAI API Key</label>
                           <input
@@ -2409,7 +2549,7 @@ export default function App() {
                     )}
 
                     {cfg.translate.backend === "gemini" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Gemini API Key</label>
                           <input
@@ -2475,9 +2615,9 @@ export default function App() {
 
                     <div className="py-6 space-y-4">
                       <label className="flex items-center justify-between gap-4 cursor-pointer">
-                        <div>
+                        <div className="min-w-0">
                           <div className="text-sm font-medium text-[#F4F3F0]">
-                            Auto-Speak Translations (Optional TTS)
+                            {t("autoSpeakTts")}
                           </div>
                           <div className="text-xs text-[#6E6E75] mt-0.5">
                             Read translated speech aloud automatically using built-in OS voices (0 MB)
@@ -2492,7 +2632,7 @@ export default function App() {
                               tts: { ...cfg.tts, enabled: e.target.checked },
                             })
                           }
-                          className="accent-[#D95D39]"
+                          className="accent-[#D95D39] shrink-0"
                         />
                       </label>
                       {cfg.tts.enabled && (
@@ -2517,16 +2657,18 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="py-6 flex items-center gap-4">
+                    <div className="py-6 flex flex-wrap items-center gap-4">
                       <button
                         onClick={handleTestTranslator}
                         disabled={testing}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium cursor-pointer shrink-0"
                       >
-                        {testing ? "Testing…" : "Test Connection"}
+                        {testing ? t("testing") : t("testConnection")}
                       </button>
                       {testResult && (
-                        <span className="text-xs font-mono-num text-[#9E9EA6]">{testResult}</span>
+                        <span className="text-xs font-mono-num text-[#9E9EA6] break-words min-w-0">
+                          {testResult}
+                        </span>
                       )}
                     </div>
                   </>
@@ -2535,8 +2677,8 @@ export default function App() {
                 {prefSection === "vision" && (
                   <>
                     <div className="pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Vision Engine</div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[#F4F3F0]">{t("visionEngine")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           {isAndroid
                             ? "On-device Android ML Kit OCR (0 MB) or Vision LLM for stylized fonts"
@@ -2551,7 +2693,7 @@ export default function App() {
                             vision: { ...cfg.vision, backend: e.target.value as VisionBackendKind },
                           })
                         }
-                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
                         <option value="native_ocr">
                           {isAndroid
@@ -2607,7 +2749,7 @@ export default function App() {
                     </div>
 
                     {cfg.vision.backend === "vision_llm_open_ai_compat" && (
-                      <div className="py-6 grid grid-cols-3 gap-3">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-xs text-[#8B8B90]">VLM Base URL</label>
                           <input
@@ -2661,7 +2803,7 @@ export default function App() {
                     )}
 
                     {cfg.vision.backend === "vision_llm_gemini" && (
-                      <div className="py-6 grid grid-cols-2 gap-4">
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Gemini API Key</label>
                           <input
@@ -2700,7 +2842,7 @@ export default function App() {
                       <div className="pb-7 space-y-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium text-[#F4F3F0]">
-                            Recommended for This Device
+                            {t("recommendedForDevice")}
                           </span>
                           <span className="text-[11px] font-medium text-[#D95D39]">
                             {hwRec.tier_label}
@@ -2838,7 +2980,7 @@ export default function App() {
                                       </span>
                                       {isRec && (
                                         <span className="text-[10px] font-medium text-[#D95D39]">
-                                          Recommended
+                                          {t("recommended")}
                                         </span>
                                       )}
                                       <span className="text-[11px] font-mono-num text-[#6E6E75]">
@@ -2866,7 +3008,7 @@ export default function App() {
                                         onClick={() => handleDeleteModel(m.entry.id)}
                                         className="px-3 py-1.5 rounded-lg bg-[#141417] hover:bg-[#1E1E24] text-xs text-[#8B8B90] hover:text-[#FCA5A5] flex items-center gap-1.5 cursor-pointer"
                                       >
-                                        <Trash size={13} /> Remove
+                                        <Trash size={13} /> {t("remove")}
                                       </button>
                                     ) : (
                                       <button
@@ -2874,7 +3016,7 @@ export default function App() {
                                         disabled={Boolean(prog) || installingStack}
                                         className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                                       >
-                                        <DownloadSimple size={13} /> Download
+                                        <DownloadSimple size={13} /> {t("download")}
                                       </button>
                                     )}
                                   </div>
@@ -2893,7 +3035,7 @@ export default function App() {
                             Local Translation Engine (llama-server)
                           </div>
                           <div className="text-xs text-[#6E6E75] mt-0.5">
-                            {localServer?.running ? "Running" : "Stopped"}
+                            {localServer?.running ? t("running") : t("stopped")}
                             {localServer?.bundled_bin ? " · Bundled binary ready" : ""}
                             {localServer?.detected_external
                               ? ` · Detected ${localServer.detected_external}`
@@ -2914,14 +3056,14 @@ export default function App() {
                               onClick={handleStopLocalServer}
                               className="px-3 py-1.5 rounded-lg bg-[#222228] text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                             >
-                              <Stop size={12} weight="fill" /> Stop
+                              <Stop size={12} weight="fill" /> {t("stop")}
                             </button>
                           ) : (
                             <button
                               onClick={handleStartLocalServer}
                               className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                             >
-                              <Play size={12} weight="fill" /> Start
+                              <Play size={12} weight="fill" /> {t("start")}
                             </button>
                           )}
                         </div>
@@ -3032,9 +3174,11 @@ export default function App() {
                       </div>
                     )}
 
-                    <div className={`${isAndroid ? "pb-6" : "py-6"} flex items-center justify-between gap-6`}>
-                      <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Display Mode</div>
+                    <div
+                      className={`${isAndroid ? "pb-6" : "py-6"} flex flex-col sm:flex-row sm:items-center justify-between gap-4`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[#F4F3F0]">{t("displayMode")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           In-place screen boxes, bottom subtitle bar, or both
                         </div>
@@ -3050,7 +3194,7 @@ export default function App() {
                             },
                           })
                         }
-                        className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
                         <option value="both">Boxes + Subtitles</option>
                         <option value="in_place_boxes">In-Place Boxes</option>
@@ -3060,7 +3204,9 @@ export default function App() {
 
                     <div className="py-6 flex items-center justify-between gap-6">
                       <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Overlay Font Size</div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">
+                          {t("overlayFontSize")}
+                        </div>
                         <div className="text-xs font-mono-num text-[#6E6E75] mt-0.5">
                           {cfg.overlay.font_size_px}px
                         </div>

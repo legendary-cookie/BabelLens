@@ -68,6 +68,9 @@ interface LanguagePickerProps {
   onChange: (code: string) => void;
   allowAuto?: boolean;
   labelPrefix?: string;
+  searchPlaceholder?: string;
+  noMatchLabel?: string;
+  autoDetectLabel?: string;
 }
 
 export function LanguagePicker({
@@ -75,16 +78,20 @@ export function LanguagePicker({
   onChange,
   allowAuto = false,
   labelPrefix,
+  searchPlaceholder = "Search 53 languages…",
+  noMatchLabel = "No match",
+  autoDetectLabel,
 }: LanguagePickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const options = useMemo(
-    () => (allowAuto ? ALL_LANGUAGES : ALL_LANGUAGES.filter((l) => l.code !== "auto")),
-    [allowAuto]
-  );
+  const options = useMemo(() => {
+    const base = allowAuto ? ALL_LANGUAGES : ALL_LANGUAGES.filter((l) => l.code !== "auto");
+    if (!autoDetectLabel) return base;
+    return base.map((l) => (l.code === "auto" ? { ...l, label: autoDetectLabel } : l));
+  }, [allowAuto, autoDetectLabel]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -136,20 +143,20 @@ export function LanguagePicker({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full mt-1.5 w-64 rounded-xl bg-[#141417] border border-white/10 shadow-2xl z-50 overflow-hidden">
+        <div className="absolute start-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl bg-[#141417] border border-white/10 shadow-2xl z-50 overflow-hidden">
           <div className="p-2 border-b border-white/[0.06] flex items-center gap-2">
             <MagnifyingGlass size={13} className="text-[#6E6E75] shrink-0" />
             <input
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search 53 languages…"
+              placeholder={searchPlaceholder}
               className="w-full bg-transparent text-xs text-[#F4F3F0] placeholder:text-[#5C5C62] focus:outline-none"
             />
           </div>
           <div className="max-h-64 overflow-y-auto p-1">
             {filtered.length === 0 ? (
-              <div className="px-3 py-4 text-xs text-[#6E6E75] text-center">No match</div>
+              <div className="px-3 py-4 text-xs text-[#6E6E75] text-center">{noMatchLabel}</div>
             ) : (
               filtered.map((lang) => {
                 const isSelected = lang.code === value;
@@ -161,7 +168,7 @@ export function LanguagePicker({
                       onChange(lang.code);
                       setOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left transition cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-start transition cursor-pointer ${
                       isSelected
                         ? "bg-[#1F1F24] text-[#F4F3F0] font-medium"
                         : "text-[#B4B4BA] hover:bg-white/[0.05] hover:text-[#F4F3F0]"

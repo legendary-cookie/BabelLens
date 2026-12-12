@@ -151,11 +151,16 @@ class BabelCaptureService : Service() {
             onResult: (String) -> Unit,
             onError: (String) -> Unit
         ) {
-            val recognizer = when (script.lowercase()) {
-                "zh", "chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-                "ja", "japanese" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-                "ko", "korean" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-                else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val norm = script.trim().lowercase()
+            val recognizer = when {
+                norm.startsWith("zh") || norm == "chinese" || norm == "yue" || norm.startsWith("yue-") ->
+                    TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                norm.startsWith("ja") || norm == "japanese" ->
+                    TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+                norm.startsWith("ko") || norm == "korean" ->
+                    TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+                else ->
+                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             }
             val image = InputImage.fromBitmap(bitmap, 0)
             val w = bitmap.width.toFloat().coerceAtLeast(1f)

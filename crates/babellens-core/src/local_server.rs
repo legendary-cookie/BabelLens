@@ -151,6 +151,7 @@ impl LocalLlamaServer {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
 
+        self.stop().await;
         Err(BabelError::Provider {
             provider: "llama-server".into(),
             message: "timed out waiting for local llama-server /health".into(),

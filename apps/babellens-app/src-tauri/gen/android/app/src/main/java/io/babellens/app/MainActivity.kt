@@ -33,6 +33,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -243,9 +244,11 @@ class MainActivity : TauriActivity() {
 
     private fun notifyJsMicState(state: String, mode: String) {
         val wv = hostWebView ?: return
+        val stateQ = JSONObject.quote(state)
+        val modeQ = JSONObject.quote(mode)
         wv.post {
             wv.evaluateJavascript(
-                "window.__BABEL_ANDROID_MIC_STATE__ && window.__BABEL_ANDROID_MIC_STATE__('$state','$mode');",
+                "window.__BABEL_ANDROID_MIC_STATE__ && window.__BABEL_ANDROID_MIC_STATE__($stateQ,$modeQ);",
                 null
             )
         }
@@ -254,9 +257,10 @@ class MainActivity : TauriActivity() {
     private fun notifyJsTranscript(text: String, mode: String) {
         val wv = hostWebView ?: return
         val escaped = JSONObject.quote(text)
+        val modeQ = JSONObject.quote(mode)
         wv.post {
             wv.evaluateJavascript(
-                "window.__BABEL_ANDROID_TRANSCRIPT__ && window.__BABEL_ANDROID_TRANSCRIPT__($escaped,'$mode');",
+                "window.__BABEL_ANDROID_TRANSCRIPT__ && window.__BABEL_ANDROID_TRANSCRIPT__($escaped,$modeQ);",
                 null
             )
         }
@@ -497,10 +501,7 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        @JavascriptInterface
-        fun translateOnDevice(reqId: String, text: String, srcLang: String, dstLang: String) {
-            val src = TranslateLanguage.fromLanguageTag(srcLang.ifBlank { "en" }) ?: TranslateLanguage.ENGLISH
-            val dst = TranslateLanguage.fromLanguageTag(dstLang.ifBlank { "en" }) ?: TranslateLanguage.ENGLISH
+        private fun runMlKitTranslate(reqId: String, text: String, src: String, dst: String) {
             if (src == dst || text.isBlank()) {
                 notifyJsTranslateRes(reqId, text, null)
                 return
@@ -527,6 +528,48 @@ class MainActivity : TauriActivity() {
                     notifyJsTranslateRes(reqId, null, e.message ?: "ML Kit model download failed")
                     client.close()
                 }
+        }
+
+        @JavascriptInterface
+        fun translateOnDevice(reqId: String, text: String, srcLang: String, dstLang: String) {
+            if (text.isBlank()) {
+                notifyJsTranslateRes(reqId, text, null)
+                return
+            }
+            val dst = TranslateLanguage.fromLanguageTag(dstLang.trim())
+            if (dst == null) {
+                notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: $dstLang")
+                return
+            }
+            val trimmedSrc = srcLang.trim()
+            if (trimmedSrc.isBlank() || trimmedSrc.equals("auto", ignoreCase = true)) {
+                val identifier = LanguageIdentification.getClient()
+                identifier.identifyLanguage(text)
+                    .addOnSuccessListener { identified ->
+                        identifier.close()
+                        if (identified.isBlank() || identified == "und") {
+                            notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: undetermined")
+                            return@addOnSuccessListener
+                        }
+                        val resolvedSrc = TranslateLanguage.fromLanguageTag(identified)
+                        if (resolvedSrc == null) {
+                            notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: $identified")
+                            return@addOnSuccessListener
+                        }
+                        runMlKitTranslate(reqId, text, resolvedSrc, dst)
+                    }
+                    .addOnFailureListener { e ->
+                        identifier.close()
+                        notifyJsTranslateRes(reqId, null, e.message ?: "ML Kit language identification failed")
+                    }
+            } else {
+                val resolvedSrc = TranslateLanguage.fromLanguageTag(trimmedSrc)
+                if (resolvedSrc == null) {
+                    notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: $srcLang")
+                    return
+                }
+                runMlKitTranslate(reqId, text, resolvedSrc, dst)
+            }
         }
 
         @JavascriptInterface
@@ -593,11 +636,13 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun requestOverlayPermission() {
             if (!Settings.canDrawOverlays(this@MainActivity)) {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
+                runOnUiThread {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }
             }
         }
 

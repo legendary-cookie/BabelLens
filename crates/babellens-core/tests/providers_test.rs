@@ -243,7 +243,7 @@ async fn ocr_blocks_are_batch_translated_in_one_request() {
     ];
 
     let item = pipeline
-        .process_ocr_blocks(blocks, 1920, 1080, "windows-ocr", None, 18, 30)
+        .process_ocr_blocks(blocks, 1920, 1080, "windows-ocr", None, 18, 30, None)
         .await
         .expect("batch OCR should succeed")
         .expect("should emit vision item");
@@ -293,7 +293,7 @@ async fn conversation_mode_identifies_person1_and_person2() {
     let pipeline = Pipeline::new(cfg);
 
     let p1 = pipeline
-        .process_conversation_text(babellens_core::SpeakerRole::Person1, "Hello")
+        .process_conversation_text(babellens_core::SpeakerRole::Person1, "Hello", None)
         .await
         .unwrap()
         .unwrap();

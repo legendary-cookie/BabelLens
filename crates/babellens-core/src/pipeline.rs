@@ -186,6 +186,7 @@ impl Pipeline {
         &self,
         speaker: SpeakerRole,
         text: &str,
+        pre_translated: Option<String>,
     ) -> Result<Option<FeedItem>> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -194,7 +195,11 @@ impl Pipeline {
         let cfg = self.config().await;
         let (speaker_label, src_lang, dst_lang) = resolve_speaker_routing(&cfg, speaker);
         let t_tr = Instant::now();
-        let (translation, translate_provider, cached) = if cfg.translate.enabled {
+        let (translation, translate_provider, cached) = if let Some(pre) = pre_translated {
+            (Some(pre), Some("android-mlkit".to_string()), false)
+        } else if cfg.translate.enabled
+            && cfg.translate.backend != crate::config::TranslateBackendKind::AndroidMlKit
+        {
             let tr = self.get_translate_provider(&cfg).await?;
             let (out, prov, hit) = self
                 .translate_with(tr.as_ref(), trimmed, &src_lang, &dst_lang)
@@ -209,13 +214,14 @@ impl Pipeline {
             speaker_label,
             translation.as_deref().unwrap_or(trimmed)
         );
+        let has_translation = translate_provider.is_some();
         let item = FeedItem::Speech {
             id: Uuid::new_v4(),
             speaker,
             speaker_label,
             transcript: trimmed.to_string(),
             translation,
-            source_language: Some(src_lang),
+            source_language: Some(crate::lang::language_display_name(&src_lang)),
             target_language: dst_lang,
             stt_provider: "manual".into(),
             translate_provider,
@@ -225,7 +231,7 @@ impl Pipeline {
                 translate_ms,
                 total_ms: translate_ms,
                 cache_hits: usize::from(cached),
-                translated_count: usize::from(!cached),
+                translated_count: usize::from(has_translation && !cached),
             },
             timestamp: chrono::Utc::now(),
         };
@@ -254,10 +260,18 @@ impl Pipeline {
             return Ok(None);
         }
         let cfg = self.config().await;
-        let explicit_src = if !conversation_mode
-            && !cfg.source_language.is_empty()
-            && cfg.source_language != "auto"
-        {
+        let explicit_src = if conversation_mode {
+            if !cfg.conversation.auto_detect_speaker {
+                let active_src = resolve_speaker_routing(&cfg, cfg.conversation.active_speaker).1;
+                if !active_src.is_empty() && active_src != "auto" {
+                    Some(crate::lang::normalize_lang_code(&active_src))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else if !cfg.source_language.is_empty() && cfg.source_language != "auto" {
             Some(crate::lang::normalize_lang_code(&cfg.source_language))
         } else {
             None
@@ -442,6 +456,7 @@ impl Pipeline {
             translation.as_deref().unwrap_or(&seg.text)
         );
 
+        let has_translation = translate_provider.is_some();
         let item = FeedItem::Speech {
             id: seg.id,
             speaker,
@@ -458,7 +473,7 @@ impl Pipeline {
                 translate_ms,
                 total_ms: t_start.elapsed().as_millis() as u64,
                 cache_hits,
-                translated_count: usize::from(translator.is_some()),
+                translated_count: usize::from(has_translation),
             },
             timestamp: seg.timestamp,
         };
@@ -543,6 +558,7 @@ impl Pipeline {
             ),
         };
 
+        let has_translation = translate_provider.is_some();
         let item = FeedItem::Speech {
             id: seg.id,
             speaker,
@@ -559,7 +575,7 @@ impl Pipeline {
                 translate_ms,
                 total_ms: t_start.elapsed().as_millis() as u64,
                 cache_hits,
-                translated_count: usize::from(translator.is_some()),
+                translated_count: usize::from(has_translation),
             },
             timestamp: seg.timestamp,
         };
@@ -586,94 +602,136 @@ impl Pipeline {
         target_rect: Option<PixelRect>,
         capture_ms: u64,
         ocr_ms: u64,
+        pre_translated_texts: Option<Vec<String>>,
     ) -> Result<Option<FeedItem>> {
         if blocks.is_empty() {
             return Ok(None);
         }
         let cfg = self.config().await;
-        let translator = if cfg.translate.enabled {
-            Some(self.get_translate_provider(&cfg).await?)
-        } else {
-            None
-        };
 
         let t_tr = Instant::now();
         let mut cache_hits = 0usize;
         let mut translated_count = 0usize;
         let mut translate_provider_name = None;
 
-        if let Some(tr) = translator.as_deref() {
-            let prov_name = tr.name();
-            translate_provider_name = Some(prov_name.to_string());
-
-            // 1. Resolve cached & non-translatable blocks immediately; collect unique misses.
-            let mut misses_order: Vec<String> = Vec::new();
-            let mut misses_map: HashMap<String, Vec<usize>> = HashMap::new();
-
-            for (idx, block) in blocks.iter_mut().enumerate() {
-                let trimmed = block.text.trim();
-                if trimmed.is_empty() || !needs_translation(trimmed) {
-                    block.translated_text = Some(trimmed.to_string());
-                    cache_hits += 1;
-                    continue;
-                }
-                if let Some(hit) = self.cache.get(
-                    trimmed,
-                    &cfg.source_language,
-                    &cfg.target_language,
-                    prov_name,
-                ) {
-                    block.translated_text = Some(hit);
-                    cache_hits += 1;
-                } else {
-                    misses_map
-                        .entry(trimmed.to_string())
-                        .or_insert_with(|| {
-                            misses_order.push(trimmed.to_string());
-                            Vec::new()
-                        })
-                        .push(idx);
-                }
+        if let Some(pre_texts) = pre_translated_texts {
+            for (block, translated) in blocks.iter_mut().zip(pre_texts.into_iter()) {
+                block.translated_text = Some(translated);
+                translated_count += 1;
             }
+            if translated_count > 0 {
+                translate_provider_name = Some("android-mlkit".to_string());
+            }
+        } else if cfg.translate.enabled
+            && cfg.translate.backend != crate::config::TranslateBackendKind::AndroidMlKit
+        {
+            match self.get_translate_provider(&cfg).await {
+                Ok(tr) => {
+                    let prov_name = tr.name();
 
-            // 2. Send ALL unique cache misses in ONE single batch request!
-            if !misses_order.is_empty() {
-                translated_count = misses_order.len();
-                let batch_results = tr
-                    .translate_batch(
-                        &misses_order,
-                        Some(&cfg.source_language),
-                        &cfg.target_language,
-                    )
-                    .await?;
+                    // 1. Resolve cached & non-translatable blocks immediately; collect unique misses.
+                    let mut misses_order: Vec<String> = Vec::new();
+                    let mut misses_map: HashMap<String, Vec<usize>> = HashMap::new();
 
-                if batch_results.len() == misses_order.len() {
-                    for (src, res) in misses_order.iter().zip(batch_results) {
-                        self.cache.put(
-                            src,
+                    for (idx, block) in blocks.iter_mut().enumerate() {
+                        let trimmed = block.text.trim();
+                        if trimmed.is_empty() || !needs_translation(trimmed) {
+                            block.translated_text = Some(trimmed.to_string());
+                            cache_hits += 1;
+                            continue;
+                        }
+                        if let Some(hit) = self.cache.get(
+                            trimmed,
                             &cfg.source_language,
                             &cfg.target_language,
                             prov_name,
-                            res.translated_text.clone(),
-                        );
-                        if let Some(indices) = misses_map.get(src) {
-                            for &i in indices {
-                                blocks[i].translated_text = Some(res.translated_text.clone());
+                        ) {
+                            block.translated_text = Some(hit);
+                            cache_hits += 1;
+                        } else {
+                            misses_map
+                                .entry(trimmed.to_string())
+                                .or_insert_with(|| {
+                                    misses_order.push(trimmed.to_string());
+                                    Vec::new()
+                                })
+                                .push(idx);
+                        }
+                    }
+
+                    // 2. Send ALL unique cache misses in ONE single batch request!
+                    if !misses_order.is_empty() {
+                        match tr
+                            .translate_batch(
+                                &misses_order,
+                                Some(&cfg.source_language),
+                                &cfg.target_language,
+                            )
+                            .await
+                        {
+                            Ok(batch_results) if batch_results.len() == misses_order.len() => {
+                                translated_count = misses_order.len();
+                                for (src, res) in misses_order.iter().zip(batch_results) {
+                                    self.cache.put(
+                                        src,
+                                        &cfg.source_language,
+                                        &cfg.target_language,
+                                        prov_name,
+                                        res.translated_text.clone(),
+                                    );
+                                    if let Some(indices) = misses_map.get(src) {
+                                        for &i in indices {
+                                            blocks[i].translated_text =
+                                                Some(res.translated_text.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(_) => {
+                                // Provider returned a short/mismatched array; fall back safely per-line.
+                                for src in &misses_order {
+                                    match self
+                                        .translate_with(
+                                            tr.as_ref(),
+                                            src,
+                                            &cfg.source_language,
+                                            &cfg.target_language,
+                                        )
+                                        .await
+                                    {
+                                        Ok((translated, _, _)) => {
+                                            translated_count += 1;
+                                            if let Some(indices) = misses_map.get(src) {
+                                                for &i in indices {
+                                                    blocks[i].translated_text =
+                                                        Some(translated.clone());
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            self.emit(PipelineEvent::Warning {
+                                                message: format!("Translation unavailable: {e}"),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                self.emit(PipelineEvent::Warning {
+                                    message: format!("Translation unavailable: {e}"),
+                                });
                             }
                         }
                     }
-                } else {
-                    // Provider returned a short/mismatched array; fall back safely per-line.
-                    for src in &misses_order {
-                        let (translated, _, _) = self
-                            .translate_with(tr, src, &cfg.source_language, &cfg.target_language)
-                            .await?;
-                        if let Some(indices) = misses_map.get(src) {
-                            for &i in indices {
-                                blocks[i].translated_text = Some(translated.clone());
-                            }
-                        }
+
+                    if cache_hits > 0 || translated_count > 0 {
+                        translate_provider_name = Some(prov_name.to_string());
                     }
+                }
+                Err(e) => {
+                    self.emit(PipelineEvent::Warning {
+                        message: format!("Translation unavailable: {e}"),
+                    });
                 }
             }
         }
@@ -684,16 +742,14 @@ impl Pipeline {
             .map(|b| b.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let translated_full_text = if cfg.translate.enabled {
-            Some(
-                blocks
-                    .iter()
-                    .filter_map(|b| b.translated_text.as_deref())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        } else {
+        let translated_lines: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| b.translated_text.as_deref())
+            .collect();
+        let translated_full_text = if translated_lines.is_empty() {
             None
+        } else {
+            Some(translated_lines.join("\n"))
         };
 
         let result = VisionFrameResult {
@@ -780,4 +836,239 @@ fn resolve_speaker_routing(cfg: &AppConfig, speaker: SpeakerRole) -> (String, St
 /// Skip pure numbers, timestamps, and punctuation (e.g. "12:45", "100%", "---") to save LLM/API calls.
 pub fn needs_translation(text: &str) -> bool {
     text.chars().any(|c| c.is_alphabetic())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::TranslateBackendKind;
+    use crate::types::NormalizedRect;
+
+    fn sample_block(text: &str) -> OcrTextBlock {
+        OcrTextBlock {
+            text: text.to_string(),
+            translated_text: None,
+            bounds: NormalizedRect {
+                x: 0.1,
+                y: 0.2,
+                width: 0.3,
+                height: 0.05,
+            },
+            confidence: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_source_language_not_overridden_by_whatlang() {
+        let mut cfg = AppConfig {
+            source_language: "ja".to_string(),
+            target_language: "en".to_string(),
+            ..Default::default()
+        };
+        cfg.translate.enabled = false;
+
+        let pipeline = Pipeline::new(cfg);
+        let item = pipeline
+            .process_external_transcript("Hello", false, "android-speech", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        match item {
+            FeedItem::Speech {
+                source_language, ..
+            } => {
+                assert_eq!(source_language.as_deref(), Some("Japanese"));
+            }
+            other => panic!("expected Speech item, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_source_language_detects_language_properly() {
+        let mut cfg = AppConfig {
+            source_language: "auto".to_string(),
+            target_language: "en".to_string(),
+            ..Default::default()
+        };
+        cfg.translate.enabled = false;
+
+        let pipeline = Pipeline::new(cfg);
+        let item = pipeline
+            .process_external_transcript(
+                "こんにちは、今日はいい天気ですね。",
+                false,
+                "android-speech",
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        match item {
+            FeedItem::Speech {
+                source_language, ..
+            } => {
+                assert_eq!(source_language.as_deref(), Some("Japanese"));
+            }
+            other => panic!("expected Speech item, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn conversation_manual_speaker_does_not_override_person1_language() {
+        let mut cfg = AppConfig::default();
+        cfg.conversation.auto_detect_speaker = false;
+        cfg.conversation.active_speaker = SpeakerRole::Person1;
+        cfg.conversation.person1_language = "ja".to_string();
+        cfg.conversation.person2_language = "en".to_string();
+        cfg.translate.enabled = false;
+
+        let pipeline = Pipeline::new(cfg);
+        let item = pipeline
+            .process_external_transcript(
+                "Hello from an English sentence",
+                true,
+                "android-speech",
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        match item {
+            FeedItem::Speech {
+                speaker,
+                source_language,
+                target_language,
+                ..
+            } => {
+                assert_eq!(speaker, SpeakerRole::Person1);
+                assert_eq!(source_language.as_deref(), Some("Japanese"));
+                assert_eq!(target_language, "en");
+            }
+            other => panic!("expected Speech item, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn android_mlkit_pre_translated_conversation_and_ocr_succeed_without_http() {
+        let mut cfg = AppConfig::default();
+        cfg.translate.enabled = true;
+        cfg.translate.backend = TranslateBackendKind::AndroidMlKit;
+        cfg.conversation.person1_language = "en".to_string();
+        cfg.conversation.person2_language = "ja".to_string();
+
+        let pipeline = Pipeline::new(cfg);
+
+        // 1. Conversation text with Android ML Kit pre-translated string
+        let conv_item = pipeline
+            .process_conversation_text(
+                SpeakerRole::Person1,
+                "Good morning",
+                Some("おはようございます".to_string()),
+            )
+            .await
+            .expect("conversation text with pre_translated should succeed")
+            .expect("should emit speech item");
+
+        match conv_item {
+            FeedItem::Speech {
+                translation,
+                source_language,
+                translate_provider,
+                latency,
+                ..
+            } => {
+                assert_eq!(translation.as_deref(), Some("おはようございます"));
+                assert_eq!(source_language.as_deref(), Some("English"));
+                assert_eq!(translate_provider.as_deref(), Some("android-mlkit"));
+                assert_eq!(latency.translated_count, 1);
+            }
+            other => panic!("expected Speech item, got {other:?}"),
+        }
+
+        // 2. OCR blocks with Android ML Kit pre-translated texts
+        let blocks = vec![sample_block("設定"), sample_block("終了")];
+        let ocr_item = pipeline
+            .process_ocr_blocks(
+                blocks,
+                1080,
+                1920,
+                "android-mlkit",
+                None,
+                5,
+                12,
+                Some(vec!["Settings".to_string(), "Exit".to_string()]),
+            )
+            .await
+            .expect("OCR blocks with pre_translated_texts should succeed")
+            .expect("should emit vision item");
+
+        match ocr_item {
+            FeedItem::Vision {
+                result,
+                translate_provider,
+                ..
+            } => {
+                assert_eq!(result.blocks[0].translated_text.as_deref(), Some("Settings"));
+                assert_eq!(result.blocks[1].translated_text.as_deref(), Some("Exit"));
+                assert_eq!(
+                    result.translated_full_text.as_deref(),
+                    Some("Settings\nExit")
+                );
+                assert_eq!(translate_provider.as_deref(), Some("android-mlkit"));
+                assert_eq!(result.latency.translated_count, 2);
+            }
+            other => panic!("expected Vision item, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn process_ocr_blocks_is_non_fatal_on_translation_failure() {
+        let mut cfg = AppConfig::default();
+        cfg.translate.enabled = true;
+        // Missing API key causes build_translate_provider to fail cleanly without network.
+        cfg.translate.backend = TranslateBackendKind::DeepL;
+        cfg.translate.deepl_api_key.clear();
+
+        let pipeline = Pipeline::new(cfg);
+        let mut rx = pipeline.subscribe();
+
+        let blocks = vec![sample_block("こんにちは")];
+        let item = pipeline
+            .process_ocr_blocks(blocks, 1280, 720, "windows-ocr", None, 4, 8, None)
+            .await
+            .expect("OCR should remain non-fatal when translation fails")
+            .expect("should still emit vision item");
+
+        match item {
+            FeedItem::Vision {
+                result,
+                translate_provider,
+                ..
+            } => {
+                assert_eq!(result.blocks.len(), 1);
+                assert_eq!(result.blocks[0].text, "こんにちは");
+                assert!(result.blocks[0].translated_text.is_none());
+                assert!(result.translated_full_text.is_none());
+                assert!(translate_provider.is_none());
+            }
+            other => panic!("expected Vision item, got {other:?}"),
+        }
+
+        let mut saw_warning = false;
+        while let Ok(evt) = rx.try_recv() {
+            if matches!(evt, PipelineEvent::Warning { .. }) {
+                saw_warning = true;
+                break;
+            }
+        }
+        assert!(
+            saw_warning,
+            "expected PipelineEvent::Warning on translation failure"
+        );
+    }
 }

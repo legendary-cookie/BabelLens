@@ -175,10 +175,11 @@ async fn send_conversation_text(
     state: State<'_, RuntimeState>,
     speaker: SpeakerRole,
     text: String,
+    pre_translated: Option<String>,
 ) -> Result<Option<FeedItem>, String> {
     state
         .pipeline
-        .process_conversation_text(speaker, &text)
+        .process_conversation_text(speaker, &text, pre_translated)
         .await
         .map_err(|e| e.to_string())
 }
@@ -652,7 +653,21 @@ async fn run_single_vision_pass(
 
         match cfg.vision.backend {
             VisionBackendKind::NativeOcr => {
-                let lang = cfg.vision.ocr_language.clone();
+                let lang = cfg
+                    .vision
+                    .ocr_language
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let src = cfg.source_language.trim();
+                        if !src.is_empty() && src != "auto" {
+                            Some(src.to_string())
+                        } else {
+                            None
+                        }
+                    });
                 let w = frame.width;
                 let h = frame.height;
                 let rect = frame.screen_rect;
@@ -666,7 +681,16 @@ async fn run_single_vision_pass(
                 let ocr_ms = t_ocr.elapsed().as_millis() as u64;
 
                 pipeline
-                    .process_ocr_blocks(blocks, w, h, "windows-ocr", Some(rect), capture_ms, ocr_ms)
+                    .process_ocr_blocks(
+                        blocks,
+                        w,
+                        h,
+                        "windows-ocr",
+                        Some(rect),
+                        capture_ms,
+                        ocr_ms,
+                        None,
+                    )
                     .await
                     .map_err(|e| e.to_string())
             }
@@ -689,7 +713,16 @@ async fn run_single_vision_pass(
                 let ocr_ms = t_ocr.elapsed().as_millis() as u64;
 
                 pipeline
-                    .process_ocr_blocks(blocks, w, h, "paddle-ocr-v5", Some(rect), capture_ms, ocr_ms)
+                    .process_ocr_blocks(
+                        blocks,
+                        w,
+                        h,
+                        "paddle-ocr-v5",
+                        Some(rect),
+                        capture_ms,
+                        ocr_ms,
+                        None,
+                    )
                     .await
                     .map_err(|e| e.to_string())
             }
@@ -918,6 +951,7 @@ async fn submit_mobile_ocr_blocks(
     blocks_json: String,
     width: u32,
     height: u32,
+    pre_translated_texts: Option<Vec<String>>,
 ) -> Result<Option<FeedItem>, String> {
     #[derive(serde::Deserialize)]
     struct RawMobileBlock {
@@ -929,6 +963,17 @@ async fn submit_mobile_ocr_blocks(
     }
     let raw: Vec<RawMobileBlock> =
         serde_json::from_str(&blocks_json).map_err(|e| format!("invalid OCR JSON: {e}"))?;
+    let raw_len = raw.len();
+    let aligned_pre = match pre_translated_texts {
+        Some(pre) if pre.len() == raw_len => Some(
+            raw.iter()
+                .zip(pre)
+                .filter(|(b, _)| !b.text.trim().is_empty())
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>(),
+        ),
+        other => other,
+    };
     let blocks: Vec<babellens_core::OcrTextBlock> = raw
         .into_iter()
         .filter(|b| !b.text.trim().is_empty())
@@ -957,6 +1002,7 @@ async fn submit_mobile_ocr_blocks(
             None,
             0,
             0,
+            aligned_pre,
         )
         .await
         .map_err(|e| e.to_string())
@@ -1277,6 +1323,7 @@ pub fn run() {
             // Auto-start bundled local llama-server in the background for zero-setup offline translation.
             let startup_cfg = initial_cfg.clone();
             let startup_srv = local_server.clone();
+            let startup_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if !startup_cfg.translate.enabled
                     || startup_cfg.translate.backend != TranslateBackendKind::LocalLlamaServer
@@ -1312,6 +1359,8 @@ pub fn run() {
                             ),
                             Err(e) => warn!("Auto-start local translation server skipped: {e}"),
                         }
+                        let status = srv.status(&root).await;
+                        let _ = startup_app.emit("local-server-status", status);
                     }
                 }
             });
