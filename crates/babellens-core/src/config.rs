@@ -1,0 +1,321 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{BabelError, Result};
+use crate::types::{AudioSourceTarget, VisualTarget};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub source_language: String, // "auto" or ISO-639-1 code
+    pub target_language: String, // e.g. "en", "zh", "ja", "es"
+    pub stt: SttConfig,
+    pub translate: TranslateConfig,
+    pub vision: VisionConfig,
+    pub isolation: IsolationConfig,
+    pub overlay: OverlayConfig,
+    pub hotkeys: HotkeyConfig,
+    pub models_dir: Option<PathBuf>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            source_language: "auto".to_string(),
+            target_language: "en".to_string(),
+            stt: SttConfig::default(),
+            translate: TranslateConfig::default(),
+            vision: VisionConfig::default(),
+            isolation: IsolationConfig::default(),
+            overlay: OverlayConfig::default(),
+            hotkeys: HotkeyConfig::default(),
+            models_dir: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomEndpointConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub extra_headers: BTreeMap<String, String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for CustomEndpointConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            api_key: String::new(),
+            model: "qwen3-1.7b".to_string(),
+            extra_headers: BTreeMap::new(),
+            timeout_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttBackendKind {
+    LocalQwen3Asr,
+    LocalWhisper,
+    OpenAi,
+    Groq,
+    Gemini,
+    CustomOpenAiCompat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SttConfig {
+    pub backend: SttBackendKind,
+    /// Local model ID from catalog (e.g. "qwen3-asr-0.6b" or "qwen3-asr-1.7b").
+    pub local_model_id: String,
+    pub use_vad: bool,
+    pub vad_threshold: f32,
+    pub max_chunk_secs: f32,
+    pub openai: CustomEndpointConfig,
+    pub groq: CustomEndpointConfig,
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+    pub custom: CustomEndpointConfig,
+}
+
+impl Default for SttConfig {
+    fn default() -> Self {
+        Self {
+            backend: SttBackendKind::LocalQwen3Asr,
+            local_model_id: "qwen3-asr-0.6b".to_string(),
+            use_vad: true,
+            vad_threshold: 0.45,
+            max_chunk_secs: 8.0,
+            openai: CustomEndpointConfig {
+                base_url: "https://api.openai.com/v1".to_string(),
+                model: "gpt-4o-mini-transcribe".to_string(),
+                ..Default::default()
+            },
+            groq: CustomEndpointConfig {
+                base_url: "https://api.groq.com/openai/v1".to_string(),
+                model: "whisper-large-v3-turbo".to_string(),
+                ..Default::default()
+            },
+            gemini_api_key: String::new(),
+            gemini_model: "gemini-2.5-flash".to_string(),
+            custom: CustomEndpointConfig {
+                base_url: "http://127.0.0.1:8081/v1".to_string(),
+                model: "qwen3-asr-0.6b".to_string(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslateBackendKind {
+    LocalLlamaServer,
+    OpenAi,
+    Gemini,
+    DeepL,
+    CustomOpenAiCompat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslateConfig {
+    pub enabled: bool,
+    pub backend: TranslateBackendKind,
+    pub local_model_id: String,
+    pub local_server_url: String,
+    pub system_prompt: String,
+    pub openai: CustomEndpointConfig,
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+    pub deepl_api_key: String,
+    pub deepl_free_tier: bool,
+    pub custom: CustomEndpointConfig,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            backend: TranslateBackendKind::LocalLlamaServer,
+            local_model_id: "qwen3-1.7b-q4_k_m".to_string(),
+            local_server_url: "http://127.0.0.1:18421/v1".to_string(),
+            system_prompt: "You are a precise real-time translator. Translate the user's text into the requested target language naturally and concisely. Output ONLY the translation with no commentary or quotes.".to_string(),
+            openai: CustomEndpointConfig {
+                base_url: "https://api.openai.com/v1".to_string(),
+                model: "gpt-4o-mini".to_string(),
+                ..Default::default()
+            },
+            gemini_api_key: String::new(),
+            gemini_model: "gemini-2.5-flash".to_string(),
+            deepl_api_key: String::new(),
+            deepl_free_tier: true,
+            custom: CustomEndpointConfig {
+                base_url: "http://127.0.0.1:11434/v1".to_string(),
+                model: "qwen3:1.7b".to_string(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionBackendKind {
+    /// Built-in OS OCR (Windows.Media.Ocr / Android ML Kit) + configured Translator.
+    NativeOcr,
+    /// OpenAI-compatible Vision LLM (local Qwen-VL via llama-server/Ollama, OpenAI GPT-4o, custom).
+    VisionLlmOpenAiCompat,
+    /// Google Gemini multimodal vision.
+    VisionLlmGemini,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisionConfig {
+    pub backend: VisionBackendKind,
+    /// Live polling interval in milliseconds (default 1000 ms = 1 Hz).
+    pub live_interval_ms: u64,
+    /// Minimum normalized pixel-diff (0.0..1.0) required to re-run OCR/VLM.
+    pub change_threshold: f32,
+    pub ocr_language: Option<String>,
+    pub vlm_custom: CustomEndpointConfig,
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+}
+
+impl Default for VisionConfig {
+    fn default() -> Self {
+        Self {
+            backend: VisionBackendKind::NativeOcr,
+            live_interval_ms: 1000,
+            change_threshold: 0.02,
+            ocr_language: None,
+            vlm_custom: CustomEndpointConfig {
+                base_url: "http://127.0.0.1:11434/v1".to_string(),
+                model: "qwen2.5vl:3b".to_string(),
+                ..Default::default()
+            },
+            gemini_api_key: String::new(),
+            gemini_model: "gemini-2.5-flash".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IsolationConfig {
+    pub audio_target: AudioSourceTarget,
+    pub visual_target: Option<VisualTarget>,
+    /// Keep audio and vision locked to the same app/window when a window is picked.
+    pub sync_audio_and_vision_target: bool,
+}
+
+impl Default for IsolationConfig {
+    fn default() -> Self {
+        Self {
+            audio_target: AudioSourceTarget::SystemLoopback,
+            visual_target: None,
+            sync_audio_and_vision_target: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayMode {
+    SubtitleBar,
+    InPlaceBoxes,
+    Both,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayConfig {
+    pub enabled: bool,
+    pub mode: OverlayMode,
+    pub click_through: bool,
+    pub exclude_from_capture: bool,
+    pub font_size_px: u32,
+    pub opacity: f32,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: OverlayMode::Both,
+            click_through: true,
+            exclude_from_capture: true,
+            font_size_px: 18,
+            opacity: 0.88,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub snip_translate: String,
+    pub toggle_live_vision: String,
+    pub toggle_audio: String,
+    pub toggle_overlay: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            snip_translate: "Ctrl+Shift+T".to_string(),
+            toggle_live_vision: "Ctrl+Shift+V".to_string(),
+            toggle_audio: "Ctrl+Shift+A".to_string(),
+            toggle_overlay: "Ctrl+Shift+O".to_string(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn default_data_dir() -> Result<PathBuf> {
+        let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
+            .ok_or_else(|| BabelError::Config("cannot resolve OS app-data directory".into()))?;
+        Ok(dirs.data_local_dir().to_path_buf())
+    }
+
+    pub fn default_config_path() -> Result<PathBuf> {
+        let dirs = ProjectDirs::from("io", "babellens", "BabelLens")
+            .ok_or_else(|| BabelError::Config("cannot resolve OS config directory".into()))?;
+        Ok(dirs.config_dir().join("config.json"))
+    }
+
+    pub fn resolved_models_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = &self.models_dir {
+            return Ok(dir.clone());
+        }
+        Ok(Self::default_data_dir()?.join("models"))
+    }
+
+    pub fn load_from_path(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        let cfg: Self = serde_json::from_str(&raw)?;
+        Ok(cfg)
+    }
+
+    pub fn save_to_path(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, json)?;
+        Ok(())
+    }
+}

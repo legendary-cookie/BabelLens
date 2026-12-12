@@ -1,0 +1,10 @@
+/target
+**/target
+**/node_modules
+**/dist
+.DS_Store
+*.log
+*.env
+.env.*
+apps/babellens-app/src-tauri/gen/android/app/build
+apps/babellens-app/src-tauri/gen/android/.gradle

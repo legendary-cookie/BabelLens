@@ -1,0 +1,228 @@
+export interface PixelRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type AudioSourceTarget =
+  | { kind: "process_loopback"; pid: number; process_name: string }
+  | { kind: "system_loopback" }
+  | { kind: "microphone"; device_name: string | null };
+
+export type VisualTarget =
+  | { kind: "window"; hwnd: number; title: string; pid: number; process_name: string }
+  | { kind: "monitor"; id: string; name: string; rect: PixelRect }
+  | { kind: "region"; rect: PixelRect };
+
+export interface WindowInfo {
+  hwnd: number;
+  title: string;
+  pid: number;
+  process_name: string;
+  rect: PixelRect;
+  is_minimized: boolean;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  exe_path: string | null;
+  window_titles: string[];
+}
+
+export interface MonitorInfo {
+  id: string;
+  name: string;
+  rect: PixelRect;
+  is_primary: boolean;
+  scale_factor: number;
+}
+
+export interface CustomEndpointConfig {
+  base_url: string;
+  api_key: string;
+  model: string;
+  extra_headers: Record<string, string>;
+  timeout_secs: number;
+}
+
+export type SttBackendKind =
+  | "local_qwen3_asr"
+  | "local_whisper"
+  | "open_ai"
+  | "groq"
+  | "gemini"
+  | "custom_open_ai_compat";
+
+export type TranslateBackendKind =
+  | "local_llama_server"
+  | "open_ai"
+  | "gemini"
+  | "deep_l"
+  | "custom_open_ai_compat";
+
+export type VisionBackendKind =
+  | "native_ocr"
+  | "vision_llm_open_ai_compat"
+  | "vision_llm_gemini";
+
+export type OverlayMode = "subtitle_bar" | "in_place_boxes" | "both";
+
+export interface AppConfig {
+  source_language: string;
+  target_language: string;
+  stt: {
+    backend: SttBackendKind;
+    local_model_id: string;
+    use_vad: boolean;
+    vad_threshold: number;
+    max_chunk_secs: number;
+    openai: CustomEndpointConfig;
+    groq: CustomEndpointConfig;
+    gemini_api_key: string;
+    gemini_model: string;
+    custom: CustomEndpointConfig;
+  };
+  translate: {
+    enabled: boolean;
+    backend: TranslateBackendKind;
+    local_model_id: string;
+    local_server_url: string;
+    system_prompt: string;
+    openai: CustomEndpointConfig;
+    gemini_api_key: string;
+    gemini_model: string;
+    deepl_api_key: string;
+    deepl_free_tier: boolean;
+    custom: CustomEndpointConfig;
+  };
+  vision: {
+    backend: VisionBackendKind;
+    live_interval_ms: number;
+    change_threshold: number;
+    ocr_language: string | null;
+    vlm_custom: CustomEndpointConfig;
+    gemini_api_key: string;
+    gemini_model: string;
+  };
+  isolation: {
+    audio_target: AudioSourceTarget;
+    visual_target: VisualTarget | null;
+    sync_audio_and_vision_target: boolean;
+  };
+  overlay: {
+    enabled: boolean;
+    mode: OverlayMode;
+    click_through: boolean;
+    exclude_from_capture: boolean;
+    font_size_px: number;
+    opacity: number;
+  };
+  hotkeys: {
+    snip_translate: string;
+    toggle_live_vision: string;
+    toggle_audio: string;
+    toggle_overlay: string;
+  };
+  models_dir: string | null;
+}
+
+export interface OcrTextBlock {
+  text: string;
+  translated_text: string | null;
+  bounds: NormalizedRect;
+  confidence: number | null;
+}
+
+export interface VisionFrameResult {
+  id: string;
+  blocks: OcrTextBlock[];
+  full_text: string;
+  translated_full_text: string | null;
+  frame_width: number;
+  frame_height: number;
+  provider: string;
+  timestamp: string;
+}
+
+export type FeedItem =
+  | {
+      modality: "speech";
+      id: string;
+      transcript: string;
+      translation: string | null;
+      source_language: string | null;
+      target_language: string;
+      stt_provider: string;
+      translate_provider: string | null;
+      timestamp: string;
+    }
+  | {
+      modality: "vision";
+      id: string;
+      result: VisionFrameResult;
+      target_language: string;
+      translate_provider: string | null;
+    };
+
+export type PipelineEvent =
+  | ({ type: "feed_item" } & FeedItem)
+  | {
+      type: "overlay_update";
+      blocks: OcrTextBlock[];
+      subtitle: string | null;
+      target_rect: PixelRect | null;
+    }
+  | {
+      type: "status_changed";
+      audio_running: boolean;
+      vision_running: boolean;
+      message: string;
+    }
+  | { type: "warning"; message: string }
+  | { type: "error"; message: string };
+
+export interface ModelStatus {
+  entry: {
+    id: string;
+    name: string;
+    kind: string;
+    description: string;
+    approx_size_mb: number;
+    mobile_friendly: boolean;
+  };
+  installed: boolean;
+  local_dir: string;
+  installed_bytes: number;
+}
+
+export interface DownloadProgress {
+  model_id: string;
+  file: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  file_index: number;
+  total_files: number;
+}
+
+export interface RuntimeStatus {
+  audio_running: boolean;
+  vision_running: boolean;
+  platform: string;
+  local_sherpa_compiled: boolean;
+}
+
+export interface LocalServerStatus {
+  running: boolean;
+  base_url: string;
+  model_path: string | null;
+  detected_external: string | null;
+}

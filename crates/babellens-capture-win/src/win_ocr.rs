@@ -1,0 +1,120 @@
+use babellens_core::{BabelError, NormalizedRect, OcrTextBlock, Result};
+use windows::Globalization::Language;
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::core::HSTRING;
+
+use crate::screen_capture::CapturedFrame;
+
+/// Run built-in Windows.Media.Ocr on a captured BGRA8 frame, returning normalized bounding boxes.
+pub fn recognize_frame(
+    frame: &CapturedFrame,
+    language_tag: Option<&str>,
+) -> Result<Vec<OcrTextBlock>> {
+    if frame.width == 0 || frame.height == 0 || frame.bgra.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let engine = match language_tag {
+        Some(tag) if !tag.trim().is_empty() && tag != "auto" => {
+            let lang = Language::CreateLanguage(&HSTRING::from(tag))
+                .map_err(|e| BabelError::Capture(format!("invalid OCR language '{tag}': {e}")))?;
+            OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| {
+                BabelError::Capture(format!(
+                    "Windows OCR language '{tag}' is not installed on this PC: {e}"
+                ))
+            })?
+        }
+        _ => OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
+            BabelError::Capture(format!("Windows OCR engine unavailable: {e}"))
+        })?,
+    };
+
+    let ibuf = CryptographicBuffer::CreateFromByteArray(&frame.bgra)
+        .map_err(|e| BabelError::Capture(format!("CreateFromByteArray failed: {e}")))?;
+
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &ibuf,
+        BitmapPixelFormat::Bgra8,
+        frame.width as i32,
+        frame.height as i32,
+    )
+    .map_err(|e| BabelError::Capture(format!("SoftwareBitmap creation failed: {e}")))?;
+
+    let ocr_result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(|e| BabelError::Capture(format!("RecognizeAsync start failed: {e}")))?
+        .get()
+        .map_err(|e| BabelError::Capture(format!("RecognizeAsync failed: {e}")))?;
+
+    let lines = ocr_result
+        .Lines()
+        .map_err(|e| BabelError::Capture(format!("OCR Lines() failed: {e}")))?;
+
+    let fw = frame.width as f32;
+    let fh = frame.height as f32;
+    let mut blocks = Vec::new();
+
+    for line in lines {
+        let text = line
+            .Text()
+            .map(|h| h.to_string_lossy())
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            continue;
+        }
+
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+
+        if let Ok(words) = line.Words() {
+            for word in words {
+                if let Ok(r) = word.BoundingRect() {
+                    min_x = min_x.min(r.X);
+                    min_y = min_y.min(r.Y);
+                    max_x = max_x.max(r.X + r.Width);
+                    max_y = max_y.max(r.Y + r.Height);
+                }
+            }
+        }
+
+        let bounds = if min_x < max_x && min_y < max_y {
+            NormalizedRect {
+                x: (min_x / fw).clamp(0.0, 1.0),
+                y: (min_y / fh).clamp(0.0, 1.0),
+                width: ((max_x - min_x) / fw).clamp(0.0, 1.0),
+                height: ((max_y - min_y) / fh).clamp(0.0, 1.0),
+            }
+        } else {
+            NormalizedRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 0.1,
+            }
+        };
+
+        blocks.push(OcrTextBlock {
+            text,
+            translated_text: None,
+            bounds,
+            confidence: None,
+        });
+    }
+
+    Ok(blocks)
+}
+
+/// List all Windows OCR language tags installed on this machine (e.g. `en-US`, `ja`, `zh-Hans-CN`).
+pub fn installed_ocr_languages() -> Vec<String> {
+    let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() else {
+        return Vec::new();
+    };
+    langs
+        .into_iter()
+        .filter_map(|l| l.LanguageTag().ok().map(|h| h.to_string_lossy()))
+        .collect()
+}

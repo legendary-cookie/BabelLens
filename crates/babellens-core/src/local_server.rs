@@ -1,0 +1,148 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::{Child, Command};
+
+use crate::error::{BabelError, Result};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalServerStatus {
+    pub running: bool,
+    pub base_url: String,
+    pub model_path: Option<PathBuf>,
+    pub detected_external: Option<String>,
+}
+
+/// Manages an optional local `llama-server` child process for fully offline GGUF translation/vision,
+/// and probes common local OpenAI-compatible runtimes (Ollama, LM Studio, llama-server).
+pub struct LocalLlamaServer {
+    child: Option<Child>,
+    port: u16,
+    model_path: Option<PathBuf>,
+}
+
+impl LocalLlamaServer {
+    pub fn new(port: u16) -> Self {
+        Self {
+            child: None,
+            port,
+            model_path: None,
+        }
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.port)
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        match &mut self.child {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    /// Start `llama-server` with the given GGUF model path and wait until `/health` responds OK.
+    pub async fn start(&mut self, llama_server_bin: &Path, gguf_path: &Path) -> Result<()> {
+        self.stop().await;
+        if !gguf_path.exists() {
+            return Err(BabelError::ModelNotInstalled(
+                gguf_path.to_string_lossy().to_string(),
+            ));
+        }
+
+        let child = Command::new(llama_server_bin)
+            .arg("-m")
+            .arg(gguf_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(self.port.to_string())
+            .arg("-c")
+            .arg("4096")
+            .arg("-ngl")
+            .arg("99")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| {
+                BabelError::Provider {
+                    provider: "llama-server".into(),
+                    message: format!(
+                        "failed to spawn '{}' (install llama.cpp or point Translate to Ollama/Custom endpoint): {e}",
+                        llama_server_bin.display()
+                    ),
+                }
+            })?;
+
+        self.child = Some(child);
+        self.model_path = Some(gguf_path.to_path_buf());
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let health_url = format!("http://127.0.0.1:{}/health", self.port);
+
+        for _ in 0..40 {
+            if let Ok(resp) = client.get(&health_url).send().await
+                && resp.status().is_success()
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        Err(BabelError::Provider {
+            provider: "llama-server".into(),
+            message: "timed out waiting for local llama-server /health".into(),
+        })
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill().await;
+            let _ = c.wait().await;
+        }
+        self.model_path = None;
+    }
+
+    pub async fn status(&mut self) -> LocalServerStatus {
+        let running = self.is_running();
+        let detected_external = if running {
+            None
+        } else {
+            probe_local_endpoints().await
+        };
+        LocalServerStatus {
+            running,
+            base_url: self.base_url(),
+            model_path: self.model_path.clone(),
+            detected_external,
+        }
+    }
+}
+
+/// Probe well-known local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp default port).
+pub async fn probe_local_endpoints() -> Option<String> {
+    let candidates = [
+        ("Ollama", "http://127.0.0.1:11434/v1/models"),
+        ("LM Studio", "http://127.0.0.1:1234/v1/models"),
+        ("llama-server", "http://127.0.0.1:8080/health"),
+    ];
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(450))
+        .build()
+        .ok()?;
+    for (name, url) in candidates {
+        if let Ok(resp) = client.get(url).send().await
+            && resp.status().is_success()
+        {
+            return Some(format!("{name} ({url})"));
+        }
+    }
+    None
+}
