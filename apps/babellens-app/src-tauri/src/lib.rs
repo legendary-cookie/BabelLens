@@ -197,15 +197,21 @@ async fn spawn_windows_audio_stream(
     let pipeline_worker = pipeline.clone();
     let stt_worker = tokio::spawn(async move {
         while let Some(chunk) = utt_rx.recv().await {
-            let effective_speaker = if follow_active_speaker {
-                pipeline_worker.config().await.conversation.active_speaker
+            let res = if follow_active_speaker {
+                let live_cfg = pipeline_worker.config().await;
+                if live_cfg.conversation.auto_detect_speaker {
+                    pipeline_worker.process_auto_conversation_chunk(&chunk).await
+                } else {
+                    pipeline_worker
+                        .process_speaker_audio_chunk(&chunk, live_cfg.conversation.active_speaker)
+                        .await
+                }
             } else {
-                speaker
+                pipeline_worker
+                    .process_speaker_audio_chunk(&chunk, speaker)
+                    .await
             };
-            if let Err(e) = pipeline_worker
-                .process_speaker_audio_chunk(&chunk, effective_speaker)
-                .await
-            {
+            if let Err(e) = res {
                 pipeline_worker.emit(PipelineEvent::Error {
                     message: format!("Audio pipeline error: {e}"),
                 });

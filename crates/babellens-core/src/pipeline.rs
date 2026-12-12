@@ -238,6 +238,101 @@ impl Pipeline {
         Ok(Some(item))
     }
 
+    /// Run STT with auto language detection and AUTOMATICALLY identify whether Person 1 or Person 2
+    /// spoke by matching the detected language against `person1_language` and `person2_language`.
+    pub async fn process_auto_conversation_chunk(
+        &self,
+        chunk: &AudioChunk,
+    ) -> Result<Option<FeedItem>> {
+        let cfg = self.config().await;
+        let stt = self.get_stt_provider(&cfg).await?;
+        let translator = if cfg.translate.enabled {
+            Some(self.get_translate_provider(&cfg).await?)
+        } else {
+            None
+        };
+
+        let t_start = Instant::now();
+        let t_stt = Instant::now();
+        let seg = stt.transcribe(chunk, Some("auto")).await?;
+        let inference_ms = t_stt.elapsed().as_millis() as u64;
+        if seg.text.trim().is_empty() {
+            return Ok(None);
+        }
+
+        let detected_code = seg
+            .detected_language
+            .as_deref()
+            .map(crate::lang::normalize_lang_code)
+            .or_else(|| crate::lang::detect_language(&seg.text).map(|d| d.code.to_string()));
+
+        let p1_code = crate::lang::normalize_lang_code(&cfg.conversation.person1_language);
+        let p2_code = crate::lang::normalize_lang_code(&cfg.conversation.person2_language);
+
+        let speaker = match detected_code.as_deref() {
+            Some(c) if c == p2_code && p2_code != p1_code => SpeakerRole::Person2,
+            Some(c) if c == p1_code => SpeakerRole::Person1,
+            _ => cfg.conversation.active_speaker,
+        };
+
+        let (speaker_label, _, target_lang) = resolve_speaker_routing(&cfg, speaker);
+        let detected_display = detected_code
+            .as_deref()
+            .map(crate::lang::language_display_name);
+
+        let t_tr = Instant::now();
+        let mut cache_hits = 0usize;
+        let (translation, translate_provider) = if let Some(tr) = translator.as_deref() {
+            let src = detected_code.as_deref().unwrap_or("auto");
+            let (translated, prov, cached) = self
+                .translate_with(tr, &seg.text, src, &target_lang)
+                .await?;
+            if cached {
+                cache_hits = 1;
+            }
+            (Some(translated), Some(prov))
+        } else {
+            (None, None)
+        };
+        let translate_ms = t_tr.elapsed().as_millis() as u64;
+
+        let subtitle_text = format!(
+            "{}: {}",
+            speaker_label,
+            translation.as_deref().unwrap_or(&seg.text)
+        );
+
+        let item = FeedItem::Speech {
+            id: seg.id,
+            speaker,
+            speaker_label,
+            transcript: seg.text,
+            translation,
+            source_language: detected_display,
+            target_language: target_lang,
+            stt_provider: seg.provider,
+            translate_provider,
+            latency: LatencyMetrics {
+                capture_ms: 0,
+                inference_ms,
+                translate_ms,
+                total_ms: t_start.elapsed().as_millis() as u64,
+                cache_hits,
+                translated_count: usize::from(translator.is_some()),
+            },
+            timestamp: seg.timestamp,
+        };
+
+        self.push_history(item.clone()).await;
+        self.emit(PipelineEvent::OverlayUpdate {
+            blocks: Vec::new(),
+            subtitle: Some(subtitle_text),
+            target_rect: None,
+        });
+
+        Ok(Some(item))
+    }
+
     pub async fn process_audio_chunk_with(
         &self,
         stt: &dyn SttProvider,
@@ -255,10 +350,20 @@ impl Pipeline {
             return Ok(None);
         }
 
+        // Always detect language (from STT metadata or fast local text detector) so UI shows what language was spoken!
+        let detected_code = seg
+            .detected_language
+            .as_deref()
+            .map(crate::lang::normalize_lang_code)
+            .or_else(|| crate::lang::detect_language(&seg.text).map(|d| d.code.to_string()));
+        let detected_display = detected_code
+            .as_deref()
+            .map(crate::lang::language_display_name);
+
         let t_tr = Instant::now();
         let mut cache_hits = 0usize;
         let (translation, translate_provider) = if let Some(tr) = translator {
-            let src = seg.detected_language.as_deref().unwrap_or(src_hint.as_str());
+            let src = detected_code.as_deref().unwrap_or(src_hint.as_str());
             let (translated, prov, cached) = self
                 .translate_with(tr, &seg.text, src, &target_lang)
                 .await?;
@@ -286,7 +391,7 @@ impl Pipeline {
             speaker_label,
             transcript: seg.text,
             translation,
-            source_language: seg.detected_language,
+            source_language: detected_display,
             target_language: target_lang,
             stt_provider: seg.provider,
             translate_provider,

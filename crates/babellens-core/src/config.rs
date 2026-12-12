@@ -240,18 +240,21 @@ pub struct ConversationConfig {
     pub person2_language: String,
     /// When true, Windows captures Mic (Person 1) AND Isolated App/System Audio (Person 2) simultaneously.
     pub dual_channel_windows: bool,
-    /// Active speaker for single-mic / face-to-face mode.
+    /// When true in single-mic mode, automatically identify Person 1 vs Person 2 by detected spoken language.
+    pub auto_detect_speaker: bool,
+    /// Active speaker fallback for manual single-mic mode.
     pub active_speaker: SpeakerRole,
 }
 
 impl Default for ConversationConfig {
     fn default() -> Self {
         Self {
-            person1_name: "Person 1 (You)".to_string(),
+            person1_name: "Person 1".to_string(),
             person1_language: "en".to_string(),
             person2_name: "Person 2".to_string(),
             person2_language: "ja".to_string(),
             dual_channel_windows: true,
+            auto_detect_speaker: true,
             active_speaker: SpeakerRole::Person1,
         }
     }

@@ -11,16 +11,15 @@ import {
   DownloadSimple,
   Eye,
   EyeSlash,
+  Headphones,
   MagnifyingGlass,
-  Microphone,
-  MicrophoneSlash,
   PaperPlaneRight,
   Play,
   SlidersHorizontal,
-  Stack,
   Stop,
   Trash,
 } from "@phosphor-icons/react";
+import { LanguagePicker } from "./components/LanguagePicker";
 import type {
   AppConfig,
   DownloadProgress,
@@ -38,65 +37,8 @@ import type {
   WindowInfo,
 } from "./types";
 
-type MainView = "dialogue" | "lens" | "preferences";
+type MainView = "listen" | "conversation" | "lens" | "preferences";
 type PrefSection = "speech" | "translate" | "vision" | "models" | "overlay";
-
-const LANGUAGES = [
-  { code: "auto", label: "Auto Detect" },
-  { code: "en", label: "English" },
-  { code: "zh", label: "Chinese (Mandarin · 中文)" },
-  { code: "yue", label: "Cantonese (粵語)" },
-  { code: "ja", label: "Japanese (日本語)" },
-  { code: "ko", label: "Korean (한국어)" },
-  { code: "es", label: "Spanish (Español)" },
-  { code: "fr", label: "French (Français)" },
-  { code: "de", label: "German (Deutsch)" },
-  { code: "it", label: "Italian (Italiano)" },
-  { code: "pt", label: "Portuguese (Português)" },
-  { code: "ru", label: "Russian (Русский)" },
-  { code: "ar", label: "Arabic (العربية)" },
-  { code: "hi", label: "Hindi (हिन्दी)" },
-  { code: "bn", label: "Bengali (বাংলা)" },
-  { code: "ur", label: "Urdu (اردو)" },
-  { code: "id", label: "Indonesian (Bahasa Indonesia)" },
-  { code: "ms", label: "Malay (Bahasa Melayu)" },
-  { code: "vi", label: "Vietnamese (Tiếng Việt)" },
-  { code: "th", label: "Thai (ไทย)" },
-  { code: "tl", label: "Filipino / Tagalog" },
-  { code: "tr", label: "Turkish (Türkçe)" },
-  { code: "nl", label: "Dutch (Nederlands)" },
-  { code: "pl", label: "Polish (Polski)" },
-  { code: "uk", label: "Ukrainian (Українська)" },
-  { code: "cs", label: "Czech (Čeština)" },
-  { code: "sk", label: "Slovak (Slovenčina)" },
-  { code: "hu", label: "Hungarian (Magyar)" },
-  { code: "ro", label: "Romanian (Română)" },
-  { code: "bg", label: "Bulgarian (Български)" },
-  { code: "el", label: "Greek (Ελληνικά)" },
-  { code: "sv", label: "Swedish (Svenska)" },
-  { code: "no", label: "Norwegian (Norsk)" },
-  { code: "da", label: "Danish (Dansk)" },
-  { code: "fi", label: "Finnish (Suomi)" },
-  { code: "he", label: "Hebrew (עברית)" },
-  { code: "fa", label: "Persian (فارسی)" },
-  { code: "sw", label: "Swahili (Kiswahili)" },
-  { code: "ta", label: "Tamil (தமிழ்)" },
-  { code: "te", label: "Telugu (తెలుగు)" },
-  { code: "mr", label: "Marathi (मराठी)" },
-  { code: "gu", label: "Gujarati (ગુજરાતી)" },
-  { code: "kn", label: "Kannada (ಕನ್ನಡ)" },
-  { code: "ml", label: "Malayalam (മലയാളം)" },
-  { code: "pa", label: "Punjabi (ਪੰਜਾਬੀ)" },
-  { code: "my", label: "Burmese (မြန်မာ)" },
-  { code: "km", label: "Khmer (ខ្មែរ)" },
-  { code: "lo", label: "Lao (ລາວ)" },
-  { code: "ne", label: "Nepali (नेपाली)" },
-  { code: "si", label: "Sinhala (සිංහල)" },
-  { code: "sr", label: "Serbian (Српски)" },
-  { code: "hr", label: "Croatian (Hrvatski)" },
-  { code: "ca", label: "Catalan (Català)" },
-  { code: "af", label: "Afrikaans" },
-];
 
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -138,7 +80,7 @@ const PREVIEW_CONFIG: AppConfig = {
     gemini_model: "gemini-2.5-flash",
   },
   isolation: {
-    audio_target: { kind: "system_loopback" },
+    audio_target: { kind: "microphone", device_name: null },
     visual_target: null,
     sync_audio_and_vision_target: true,
   },
@@ -148,6 +90,7 @@ const PREVIEW_CONFIG: AppConfig = {
     person2_name: "Person 2",
     person2_language: "ja",
     dual_channel_windows: true,
+    auto_detect_speaker: true,
     active_speaker: "person1",
   },
   overlay: {
@@ -189,7 +132,7 @@ function ZigguratMark({ size = "sm" }: { size?: "sm" | "lg" }) {
 }
 
 export default function App() {
-  const [view, setView] = useState<MainView>("dialogue");
+  const [view, setView] = useState<MainView>("listen");
   const [prefSection, setPrefSection] = useState<PrefSection>("speech");
   const [cfg, setCfg] = useState<AppConfig | null>(IS_TAURI ? null : PREVIEW_CONFIG);
   const [status, setStatus] = useState<RuntimeStatus>({
@@ -212,7 +155,11 @@ export default function App() {
   const [notice, setNotice] = useState<{ kind: "info" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [windowSearch, setWindowSearch] = useState("");
-  const [audioLevels, setAudioLevels] = useState<{ p1: number; p2: number }>({ p1: 0, p2: 0 });
+  const [audioLevels, setAudioLevels] = useState<{ p1: number; p2: number; listen: number }>({
+    p1: 0,
+    p2: 0,
+    listen: 0,
+  });
   const [convSpeaker, setConvSpeaker] = useState<SpeakerRole>("person1");
   const [convDraft, setConvDraft] = useState("");
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -303,6 +250,7 @@ export default function App() {
         setAudioLevels((prev) => ({
           p1: p.speaker === "person1" ? pct : prev.p1,
           p2: p.speaker === "person2" ? pct : prev.p2,
+          listen: p.speaker === "unknown" ? pct : prev.listen,
         }));
       } else if (p.type === "status_changed") {
         setStatus((prev) => ({
@@ -311,7 +259,7 @@ export default function App() {
           vision_running: p.vision_running,
           conversation_running: p.conversation_running,
         }));
-        if (!p.audio_running) setAudioLevels({ p1: 0, p2: 0 });
+        if (!p.audio_running) setAudioLevels({ p1: 0, p2: 0, listen: 0 });
         notify("info", p.message);
       } else if (p.type === "warning" || p.type === "error") {
         notify("err", p.message);
@@ -417,7 +365,7 @@ export default function App() {
     }
   };
 
-  const toggleAudio = async () => {
+  const toggleListen = async () => {
     if (!IS_TAURI) return;
     try {
       if (status.audio_running && !status.conversation_running) await invoke("stop_audio");
@@ -548,6 +496,12 @@ export default function App() {
     [feed]
   );
 
+  const visionFeed = useMemo(
+    () =>
+      feed.filter((f): f is Extract<FeedItem, { modality: "vision" }> => f.modality === "vision"),
+    [feed]
+  );
+
   const activeTargetLabel = useMemo(() => {
     if (!cfg) return "Primary Display";
     const v = cfg.isolation.visual_target;
@@ -565,9 +519,11 @@ export default function App() {
     );
   }
 
+  const isListenActive = status.audio_running && !status.conversation_running;
+
   return (
     <div className="flex h-screen bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none">
-      {/* Slim Arc / Linear Left Rail (Borderless tonal separation) */}
+      {/* Slim Arc / Linear Left Rail */}
       <aside className="w-[208px] shrink-0 bg-[#0F0F11] flex flex-col justify-between py-5 px-3">
         <div className="space-y-6">
           {/* Ziggurat Brand Mark */}
@@ -578,11 +534,12 @@ export default function App() {
             </span>
           </div>
 
-          {/* 3 Quiet Destinations */}
+          {/* 4 Clear Destinations */}
           <nav className="space-y-0.5">
             {(
               [
-                { id: "dialogue", label: "Dialogue", icon: ChatsCircle },
+                { id: "listen", label: "Listen", icon: Headphones },
+                { id: "conversation", label: "Conversation", icon: ChatsCircle },
                 { id: "lens", label: "Lens", icon: Aperture },
                 { id: "preferences", label: "Preferences", icon: SlidersHorizontal },
               ] as const
@@ -610,11 +567,14 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Quiet Bottom Utility Strip (No noisy pills) */}
+        {/* Quiet Bottom Utility Strip */}
         <div className="px-2.5 space-y-2.5 pt-4 border-t border-white/[0.06]">
           <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
             <span>Target</span>
-            <span className="font-mono-num text-[#B4B4BA] truncate max-w-[110px]" title={activeTargetLabel}>
+            <span
+              className="font-mono-num text-[#B4B4BA] truncate max-w-[110px]"
+              title={activeTargetLabel}
+            >
               {activeTargetLabel}
             </span>
           </div>
@@ -641,9 +601,8 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content Stage */}
+      {/* Main Stage */}
       <main className="flex-1 flex flex-col min-w-0 bg-[#0A0A0B] overflow-hidden relative">
-        {/* Whisper-Quiet Floating Toast */}
         {notice && (
           <div
             className={`absolute top-4 right-6 z-50 px-3.5 py-2 rounded-lg text-xs font-medium backdrop-blur-md transition ${
@@ -656,33 +615,175 @@ export default function App() {
           </div>
         )}
 
-        {/* ============================= 1. DIALOGUE ============================= */}
-        {view === "dialogue" && (
+        {/* ============================= 1. LISTEN (SINGLE SOURCE) ============================= */}
+        {view === "listen" && (
           <div className="flex-1 flex flex-col h-full">
-            {/* Minimal Single-Line Header */}
             <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3 text-[13px]">
-                <div className="flex items-center gap-2">
-                  <span className="text-[#8B8B90]">Person 1</span>
-                  <select
-                    aria-label="Person 1 language"
-                    value={cfg.conversation.person1_language}
-                    onChange={(e) =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, person1_language: e.target.value },
-                      })
+              <div className="flex items-center gap-2">
+                {/* Single Audio Source Selector */}
+                <select
+                  aria-label="Audio input source"
+                  value={
+                    cfg.isolation.audio_target.kind === "process_loopback"
+                      ? `pid:${cfg.isolation.audio_target.pid}`
+                      : cfg.isolation.audio_target.kind
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    let audio_target = cfg.isolation.audio_target;
+                    if (v === "microphone") audio_target = { kind: "microphone", device_name: null };
+                    else if (v === "system_loopback") audio_target = { kind: "system_loopback" };
+                    else if (v.startsWith("pid:")) {
+                      const pid = Number(v.slice(4));
+                      const proc = processes.find((p) => p.pid === pid);
+                      audio_target = {
+                        kind: "process_loopback",
+                        pid,
+                        process_name: proc?.name ?? `pid-${pid}`,
+                      };
                     }
-                    className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
-                  >
-                    {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
+                    updateConfig({ ...cfg, isolation: { ...cfg.isolation, audio_target } });
+                  }}
+                  className="bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs text-[#E4E3DF] focus:outline-none max-w-[190px]"
+                >
+                  <option value="microphone">Microphone</option>
+                  <option value="system_loopback">All System Audio</option>
+                  <optgroup label="Isolated App (.exe)">
+                    {processes.map((p) => (
+                      <option key={p.pid} value={`pid:${p.pid}`}>
+                        {p.name}
                       </option>
                     ))}
-                  </select>
-                </div>
+                  </optgroup>
+                </select>
 
+                <button
+                  onClick={refreshTargets}
+                  className="p-1.5 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
+                  title="Refresh audio apps"
+                >
+                  <ArrowClockwise size={13} />
+                </button>
+
+                <span className="h-4 w-px bg-white/10 mx-1" />
+
+                <LanguagePicker
+                  value={cfg.source_language}
+                  onChange={(code) => updateConfig({ ...cfg, source_language: code })}
+                  allowAuto
+                />
+                <span className="text-[#5C5C62] text-xs">→</span>
+                <LanguagePicker
+                  value={cfg.target_language}
+                  onChange={(code) => updateConfig({ ...cfg, target_language: code })}
+                />
+              </div>
+
+              <div className="flex items-center gap-3">
+                {speechFeed.length > 0 && (
+                  <button
+                    onClick={() => {
+                      if (IS_TAURI) invoke("clear_history");
+                      setFeed([]);
+                    }}
+                    className="text-xs text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  onClick={toggleListen}
+                  className={`px-4 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer active:scale-[0.98] ${
+                    isListenActive
+                      ? "bg-[#222228] text-[#F4F3F0] hover:bg-[#2C2C34]"
+                      : "bg-[#D95D39] hover:bg-[#E56A46] text-white"
+                  }`}
+                >
+                  {isListenActive ? "Stop Listening" : "Start Listening"}
+                </button>
+              </div>
+            </header>
+
+            {isListenActive && (
+              <div className="h-[2px] w-full bg-white/[0.04]">
+                <div
+                  className="h-full bg-[#D95D39] transition-all duration-75"
+                  style={{ width: `${Math.max(4, audioLevels.listen)}%` }}
+                />
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto px-8 py-8 select-text">
+              <div className="max-w-2xl mx-auto h-full flex flex-col">
+                {speechFeed.length === 0 ? (
+                  <div className="my-auto flex flex-col items-center text-center py-16">
+                    <ZigguratMark size="lg" />
+                    <h2 className="mt-6 text-lg font-medium tracking-[-0.02em] text-[#F4F3F0]">
+                      Listen & auto-translate any language.
+                    </h2>
+                    <p className="mt-2 text-[13px] text-[#8B8B90] max-w-sm leading-relaxed">
+                      Pick Microphone, an Isolated App, or System Audio above. With Auto Detect on,
+                      BabelLens identifies the language and translates automatically.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-white/[0.06]">
+                    {speechFeed.map((item) => (
+                      <article key={item.id} className="py-5 first:pt-0 group space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
+                          <div className="flex items-center gap-2">
+                            {item.source_language && (
+                              <span className="text-[#D95D39] font-medium">
+                                Detected · {item.source_language}
+                              </span>
+                            )}
+                            <span className="font-mono-num">{item.stt_provider}</span>
+                          </div>
+                          <div className="flex items-center gap-2.5 font-mono-num">
+                            <span>{item.latency.total_ms}ms</span>
+                            <button
+                              onClick={() =>
+                                copyText(item.id, item.translation || item.transcript)
+                              }
+                              className="opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
+                              title="Copy"
+                            >
+                              {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[13px] text-[#8B8B90] leading-relaxed">
+                          {item.transcript}
+                        </p>
+                        {item.translation && (
+                          <p className="text-[16px] text-[#F4F3F0] font-medium tracking-[-0.01em] leading-snug">
+                            {item.translation}
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================= 2. CONVERSATION (PERSON 1 <-> 2) ============================= */}
+        {view === "conversation" && (
+          <div className="flex-1 flex flex-col h-full">
+            <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
+              <div className="flex items-center gap-1.5">
+                <LanguagePicker
+                  labelPrefix="Person 1"
+                  value={cfg.conversation.person1_language}
+                  onChange={(code) =>
+                    updateConfig({
+                      ...cfg,
+                      conversation: { ...cfg.conversation, person1_language: code },
+                    })
+                  }
+                />
                 <button
                   onClick={swapConversationLanguages}
                   className="p-1.5 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] hover:bg-white/[0.05] transition cursor-pointer"
@@ -690,35 +791,20 @@ export default function App() {
                 >
                   <ArrowsLeftRight size={14} />
                 </button>
-
-                <div className="flex items-center gap-2">
-                  <span className="text-[#8B8B90]">Person 2</span>
-                  <select
-                    aria-label="Person 2 language"
-                    value={cfg.conversation.person2_language}
-                    onChange={(e) =>
-                      updateConfig({
-                        ...cfg,
-                        conversation: { ...cfg.conversation, person2_language: e.target.value },
-                      })
-                    }
-                    className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
-                  >
-                    {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <LanguagePicker
+                  labelPrefix="Person 2"
+                  value={cfg.conversation.person2_language}
+                  onChange={(code) =>
+                    updateConfig({
+                      ...cfg,
+                      conversation: { ...cfg.conversation, person2_language: code },
+                    })
+                  }
+                />
               </div>
 
               <div className="flex items-center gap-3">
-                {/* Clear Call (Mic + App) vs In-Person (Single Mic) Mode Switcher */}
-                <div
-                  className="flex items-center bg-[#141417] rounded-lg p-0.5 text-[11px]"
-                  title="Call mode captures your Mic (Person 1) and Isolated App Audio (Person 2) simultaneously. In-Person mode uses one Mic and lets you tap who is speaking."
-                >
+                <div className="flex items-center bg-[#141417] rounded-lg p-0.5 text-[11px]">
                   <button
                     onClick={() =>
                       updateConfig({
@@ -751,18 +837,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {speechFeed.length > 0 && (
-                  <button
-                    onClick={() => {
-                      if (IS_TAURI) invoke("clear_history");
-                      setFeed([]);
-                    }}
-                    className="text-xs text-[#6E6E75] hover:text-[#F4F3F0] transition cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
-
                 <button
                   onClick={toggleConversation}
                   className={`px-4 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer active:scale-[0.98] ${
@@ -771,12 +845,12 @@ export default function App() {
                       : "bg-[#D95D39] hover:bg-[#E56A46] text-white"
                   }`}
                 >
-                  {status.conversation_running ? "Stop Listening" : "Start Dialogue"}
+                  {status.conversation_running ? "Stop" : "Start Conversation"}
                 </button>
               </div>
             </header>
 
-            {/* Clear Mode Context Strip — shows immediately what changes between Call vs In-Person */}
+            {/* Clear Mode Bar */}
             <div className="px-8 py-2 border-b border-white/[0.04] bg-[#0D0D0F] flex items-center justify-between text-[11px] text-[#8B8B90]">
               {cfg.conversation.dual_channel_windows ? (
                 <span>
@@ -785,52 +859,68 @@ export default function App() {
                   {cfg.conversation.person2_name}
                 </span>
               ) : (
-                <div className="flex items-center justify-between w-full">
-                  <span>
-                    <strong className="text-[#E4E3DF] font-medium">In-Person mode:</strong> Shared
-                    microphone — tap who is speaking now:
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => {
-                        setConvSpeaker("person1");
+                <div className="flex items-center justify-between w-full gap-4">
+                  <label className="flex items-center gap-2 cursor-pointer text-[#E4E3DF]">
+                    <input
+                      type="checkbox"
+                      checked={cfg.conversation.auto_detect_speaker}
+                      onChange={(e) =>
                         updateConfig({
                           ...cfg,
-                          conversation: { ...cfg.conversation, active_speaker: "person1" },
-                        });
-                      }}
-                      className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer transition ${
-                        cfg.conversation.active_speaker === "person1"
-                          ? "bg-[#D95D39] text-white"
-                          : "bg-[#18181C] text-[#8B8B90] hover:text-[#F4F3F0]"
-                      }`}
-                    >
-                      {cfg.conversation.person1_name}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setConvSpeaker("person2");
-                        updateConfig({
-                          ...cfg,
-                          conversation: { ...cfg.conversation, active_speaker: "person2" },
-                        });
-                      }}
-                      className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer transition ${
-                        cfg.conversation.active_speaker === "person2"
-                          ? "bg-[#D95D39] text-white"
-                          : "bg-[#18181C] text-[#8B8B90] hover:text-[#F4F3F0]"
-                      }`}
-                    >
-                      {cfg.conversation.person2_name}
-                    </button>
-                  </div>
+                          conversation: {
+                            ...cfg.conversation,
+                            auto_detect_speaker: e.target.checked,
+                          },
+                        })
+                      }
+                      className="accent-[#D95D39]"
+                    />
+                    <span>
+                      Auto-detect Person 1 / Person 2 by spoken language (hands-free)
+                    </span>
+                  </label>
+                  {!cfg.conversation.auto_detect_speaker && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          setConvSpeaker("person1");
+                          updateConfig({
+                            ...cfg,
+                            conversation: { ...cfg.conversation, active_speaker: "person1" },
+                          });
+                        }}
+                        className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer ${
+                          cfg.conversation.active_speaker === "person1"
+                            ? "bg-[#D95D39] text-white"
+                            : "bg-[#18181C] text-[#8B8B90]"
+                        }`}
+                      >
+                        Person 1
+                      </button>
+                      <button
+                        onClick={() => {
+                          setConvSpeaker("person2");
+                          updateConfig({
+                            ...cfg,
+                            conversation: { ...cfg.conversation, active_speaker: "person2" },
+                          });
+                        }}
+                        className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer ${
+                          cfg.conversation.active_speaker === "person2"
+                            ? "bg-[#D95D39] text-white"
+                            : "bg-[#18181C] text-[#8B8B90]"
+                        }`}
+                      >
+                        Person 2
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            {/* Thin 2px Live Audio Meter Hairline (only visible while listening) */}
             {status.conversation_running && (
-              <div className="h-[2px] w-full bg-white/[0.04] flex">
+              <div className="h-[2px] w-full bg-white/[0.04]">
                 <div
                   className="h-full bg-[#D95D39] transition-all duration-75"
                   style={{ width: `${Math.max(4, Math.max(audioLevels.p1, audioLevels.p2))}%` }}
@@ -838,7 +928,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Borderless Breathing Conversation Canvas */}
             <div className="flex-1 overflow-y-auto px-8 py-8 select-text">
               <div className="max-w-2xl mx-auto h-full flex flex-col">
                 {speechFeed.length === 0 ? (
@@ -848,8 +937,8 @@ export default function App() {
                       Two voices, one shared tongue.
                     </h2>
                     <p className="mt-2 text-[13px] text-[#8B8B90] max-w-sm leading-relaxed">
-                      Start Dialogue to capture your microphone as Person 1 and your isolated app
-                      audio as Person 2 — or type a line below.
+                      In Call mode, Mic is Person 1 and your Isolated App is Person 2. In In-Person
+                      mode, BabelLens automatically detects who spoke by language.
                     </p>
                   </div>
                 ) : (
@@ -869,13 +958,16 @@ export default function App() {
                             }`}
                           >
                             <div
-                              className={`flex items-center gap-2.5 text-[11px] text-[#6E6E75] mb-1 ${
+                              className={`flex items-center gap-2 text-[11px] text-[#6E6E75] mb-1 ${
                                 isP1 ? "justify-end" : "justify-start"
                               }`}
                             >
                               <span className="font-medium text-[#9E9EA6]">
                                 {turn.speaker_label}
                               </span>
+                              {turn.source_language && (
+                                <span className="text-[#D95D39]">{turn.source_language}</span>
+                              )}
                               <span className="font-mono-num opacity-0 group-hover:opacity-100 transition">
                                 {turn.latency.total_ms}ms
                               </span>
@@ -884,7 +976,6 @@ export default function App() {
                                   copyText(turn.id, turn.translation || turn.transcript)
                                 }
                                 className="opacity-0 group-hover:opacity-100 hover:text-[#F4F3F0] transition cursor-pointer"
-                                title="Copy"
                               >
                                 {copiedId === turn.id ? <Check size={12} /> : <Copy size={12} />}
                               </button>
@@ -906,7 +997,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Raycast-Style Floating Bottom Command Input */}
             <div className="shrink-0 px-8 pb-6 pt-2">
               <div className="max-w-2xl mx-auto bg-[#141417] border border-white/[0.08] focus-within:border-white/[0.18] rounded-xl px-2 py-1.5 flex items-center gap-2 transition">
                 <div className="flex items-center bg-[#0A0A0B] rounded-lg p-0.5 shrink-0">
@@ -956,53 +1046,24 @@ export default function App() {
           </div>
         )}
 
-        {/* ============================= 2. LENS (ISOLATION) ============================= */}
+        {/* ============================= 3. LENS (SCREEN VISION) ============================= */}
         {view === "lens" && (
           <div className="flex-1 flex flex-col h-full">
             <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3 text-[13px]">
-                <select
+              <div className="flex items-center gap-1.5">
+                <LanguagePicker
                   value={cfg.source_language}
-                  onChange={(e) => updateConfig({ ...cfg, source_language: e.target.value })}
-                  className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
-                >
-                  {LANGUAGES.map((l) => (
-                    <option key={l.code} value={l.code}>
-                      {l.label}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-[#5C5C62]">→</span>
-                <select
+                  onChange={(code) => updateConfig({ ...cfg, source_language: code })}
+                  allowAuto
+                />
+                <span className="text-[#5C5C62] text-xs">→</span>
+                <LanguagePicker
                   value={cfg.target_language}
-                  onChange={(e) => updateConfig({ ...cfg, target_language: e.target.value })}
-                  className="bg-transparent text-[#F4F3F0] font-medium focus:outline-none cursor-pointer"
-                >
-                  {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-                    <option key={l.code} value={l.code}>
-                      {l.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(code) => updateConfig({ ...cfg, target_language: code })}
+                />
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  onClick={toggleAudio}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    status.audio_running && !status.conversation_running
-                      ? "bg-[#222228] text-[#F4F3F0]"
-                      : "text-[#9E9EA6] hover:text-[#F4F3F0] hover:bg-white/[0.04]"
-                  }`}
-                >
-                  {status.audio_running && !status.conversation_running ? (
-                    <MicrophoneSlash size={14} />
-                  ) : (
-                    <Microphone size={14} />
-                  )}
-                  {status.audio_running && !status.conversation_running ? "Stop Audio" : "Audio"}
-                </button>
-
                 <button
                   onClick={toggleVision}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
@@ -1012,9 +1073,8 @@ export default function App() {
                   }`}
                 >
                   {status.vision_running ? <EyeSlash size={14} /> : <Eye size={14} />}
-                  {status.vision_running ? "Stop Watch" : "Watch"}
+                  {status.vision_running ? "Stop Watch" : "Live Watch"}
                 </button>
-
                 <button
                   onClick={handleCaptureOnce}
                   className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium transition cursor-pointer active:scale-[0.98]"
@@ -1024,66 +1084,20 @@ export default function App() {
               </div>
             </header>
 
-            {/* Asymmetric Borderless 2-Column Split */}
             <div className="flex-1 grid grid-cols-1 md:grid-cols-[272px_1fr] overflow-hidden">
-              {/* Left Quiet Target Rail */}
               <div className="border-r border-white/[0.06] p-5 overflow-y-auto space-y-6">
-                {/* Audio Isolation */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
-                      App Audio
+                      Windows ({windows.length})
                     </span>
                     <button
                       onClick={refreshTargets}
                       className="text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
-                      title="Refresh targets"
                     >
                       <ArrowClockwise size={13} />
                     </button>
                   </div>
-                  <select
-                    value={
-                      cfg.isolation.audio_target.kind === "process_loopback"
-                        ? `pid:${cfg.isolation.audio_target.pid}`
-                        : cfg.isolation.audio_target.kind
-                    }
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      let audio_target = cfg.isolation.audio_target;
-                      if (v === "system_loopback") audio_target = { kind: "system_loopback" };
-                      else if (v === "microphone")
-                        audio_target = { kind: "microphone", device_name: null };
-                      else if (v.startsWith("pid:")) {
-                        const pid = Number(v.slice(4));
-                        const proc = processes.find((p) => p.pid === pid);
-                        audio_target = {
-                          kind: "process_loopback",
-                          pid,
-                          process_name: proc?.name ?? `pid-${pid}`,
-                        };
-                      }
-                      updateConfig({ ...cfg, isolation: { ...cfg.isolation, audio_target } });
-                    }}
-                    className="w-full bg-[#141417] rounded-lg px-2.5 py-2 text-xs text-[#E4E3DF] focus:outline-none"
-                  >
-                    <option value="system_loopback">All System Audio</option>
-                    <option value="microphone">Microphone</option>
-                    <optgroup label="Isolated App (.exe)">
-                      {processes.map((p) => (
-                        <option key={p.pid} value={`pid:${p.pid}`}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </div>
-
-                {/* Window Isolation */}
-                <div className="space-y-2">
-                  <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
-                    Windows ({windows.length})
-                  </span>
                   <div className="relative">
                     <MagnifyingGlass
                       size={13}
@@ -1096,7 +1110,7 @@ export default function App() {
                       className="w-full bg-[#141417] rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-[#F4F3F0] placeholder:text-[#5C5C62] focus:outline-none"
                     />
                   </div>
-                  <div className="space-y-0.5 max-h-56 overflow-y-auto">
+                  <div className="space-y-0.5 max-h-60 overflow-y-auto">
                     {filteredWindows.map((w) => {
                       const selected =
                         cfg.isolation.visual_target?.kind === "window" &&
@@ -1126,7 +1140,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Displays & Presets */}
                 <div className="space-y-2">
                   <span className="text-[11px] uppercase tracking-[0.08em] text-[#6E6E75] font-medium">
                     Displays & Regions
@@ -1169,11 +1182,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Right Wide Output Stream */}
               <div className="overflow-y-auto px-8 py-6 select-text">
-                {feed.length === 0 ? (
+                {visionFeed.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center">
-                    <p className="text-sm font-medium text-[#F4F3F0]">Isolated capture ready</p>
+                    <p className="text-sm font-medium text-[#F4F3F0]">Isolated screen vision ready</p>
                     <p className="mt-1.5 text-xs text-[#6E6E75] max-w-xs leading-relaxed">
                       Pick a window or display on the left, then press{" "}
                       <span className="font-mono-num text-[#B4B4BA]">Ctrl+Shift+T</span> to snip.
@@ -1181,23 +1193,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="max-w-3xl divide-y divide-white/[0.06]">
-                    {feed.map((item) => {
-                      if (item.modality === "speech") {
-                        return (
-                          <article key={item.id} className="py-5 first:pt-0 space-y-1">
-                            <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
-                              <span>{item.speaker_label}</span>
-                              <span className="font-mono-num">{item.latency.total_ms}ms</span>
-                            </div>
-                            <p className="text-[13px] text-[#8B8B90]">{item.transcript}</p>
-                            {item.translation && (
-                              <p className="text-[15px] text-[#F4F3F0] font-medium">
-                                {item.translation}
-                              </p>
-                            )}
-                          </article>
-                        );
-                      }
+                    {visionFeed.map((item) => {
                       const l = item.result.latency;
                       return (
                         <article key={item.id} className="py-5 first:pt-0 space-y-2 group">
@@ -1238,7 +1234,7 @@ export default function App() {
           </div>
         )}
 
-        {/* ============================= 3. PREFERENCES ============================= */}
+        {/* ============================= 4. PREFERENCES ============================= */}
         {view === "preferences" && (
           <div className="flex-1 flex flex-col h-full">
             <header className="h-14 shrink-0 px-8 border-b border-white/[0.06] flex items-center gap-6">
@@ -1487,6 +1483,26 @@ export default function App() {
                 {prefSection === "translate" && (
                   <>
                     <div className="pb-6 flex items-center justify-between gap-6">
+                      <div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Auto-Translation</div>
+                        <div className="text-xs text-[#6E6E75] mt-0.5">
+                          Automatically translate every spoken utterance and screen capture
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={cfg.translate.enabled}
+                        onChange={(e) =>
+                          updateConfig({
+                            ...cfg,
+                            translate: { ...cfg.translate, enabled: e.target.checked },
+                          })
+                        }
+                        className="accent-[#D95D39]"
+                      />
+                    </div>
+
+                    <div className="py-6 flex items-center justify-between gap-6">
                       <div>
                         <div className="text-sm font-medium text-[#F4F3F0]">Translation Engine</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">

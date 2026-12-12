@@ -74,7 +74,7 @@ async fn openai_compat_stt_and_translate_pipeline_with_cache() {
         } => {
             assert_eq!(transcript, "こんにちは世界");
             assert_eq!(translation.as_deref(), Some("Hello world"));
-            assert_eq!(source_language.as_deref(), Some("ja"));
+            assert_eq!(source_language.as_deref(), Some("Japanese"));
         }
         other => panic!("unexpected feed item: {other:?}"),
     }
@@ -384,4 +384,74 @@ fn config_redaction_masks_and_preserves_api_keys() {
     assert_eq!(incoming.stt.openai.api_key, "sk-secret-stt");
     assert_eq!(incoming.translate.deepl_api_key, "deepl-new-key");
     assert_eq!(incoming.vision.gemini_api_key, "gemini-secret");
+}
+
+#[tokio::test]
+async fn auto_conversation_detects_person1_and_person2_from_language() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/transcriptions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "text": "こんにちは、元気ですか？"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": { "content": "Hello, how are you?" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let base_url = format!("{}/v1", server.uri());
+    let mut cfg = AppConfig::default();
+    cfg.conversation.person1_language = "en".into();
+    cfg.conversation.person2_language = "ja".into();
+    cfg.conversation.auto_detect_speaker = true;
+    cfg.stt.backend = SttBackendKind::CustomOpenAiCompat;
+    cfg.stt.custom = CustomEndpointConfig {
+        base_url: base_url.clone(),
+        model: "qwen3-asr-0.6b".into(),
+        ..Default::default()
+    };
+    cfg.translate.backend = TranslateBackendKind::CustomOpenAiCompat;
+    cfg.translate.custom = CustomEndpointConfig {
+        base_url,
+        model: "qwen3-1.7b".into(),
+        ..Default::default()
+    };
+
+    let pipeline = Pipeline::new(cfg);
+    let chunk = AudioChunk {
+        samples: vec![0.1f32; 1600],
+        sample_rate: 16_000,
+        timestamp: Utc::now(),
+    };
+
+    let item = pipeline
+        .process_auto_conversation_chunk(&chunk)
+        .await
+        .unwrap()
+        .unwrap();
+
+    match item {
+        FeedItem::Speech {
+            speaker,
+            source_language,
+            target_language,
+            translation,
+            ..
+        } => {
+            assert_eq!(speaker, babellens_core::SpeakerRole::Person2);
+            assert_eq!(source_language.as_deref(), Some("Japanese"));
+            assert_eq!(target_language, "en");
+            assert_eq!(translation.as_deref(), Some("Hello, how are you?"));
+        }
+        other => panic!("unexpected item: {other:?}"),
+    }
 }

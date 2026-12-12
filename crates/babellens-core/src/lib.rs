@@ -2,6 +2,7 @@ pub mod audio;
 pub mod cache;
 pub mod config;
 pub mod error;
+pub mod lang;
 pub mod local_server;
 pub mod models;
 pub mod pipeline;

@@ -135,6 +135,7 @@ export interface AppConfig {
     person2_name: string;
     person2_language: string;
     dual_channel_windows: boolean;
+    auto_detect_speaker: boolean;
     active_speaker: SpeakerRole;
   };
   overlay: {
