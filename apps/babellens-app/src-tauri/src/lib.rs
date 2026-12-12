@@ -2,20 +2,31 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use babellens_core::audio::EnergySegmenter;
-use babellens_core::config::{AppConfig, VisionBackendKind};
+#[cfg(windows)]
+use babellens_core::config::VisionBackendKind;
+use babellens_core::config::AppConfig;
 use babellens_core::local_server::{LocalLlamaServer, LocalServerStatus};
 use babellens_core::models::{
     DownloadProgress, ModelStatus, delete_model, download_model, find_model, list_model_statuses,
 };
+#[cfg(windows)]
 use babellens_core::providers::vision::{GeminiVision, OpenAiCompatVision, VisionProvider};
+#[cfg(windows)]
+use babellens_core::{AudioChunk, AudioSourceTarget};
 use babellens_core::{
-    AudioChunk, AudioSourceTarget, FeedItem, MonitorInfo, Pipeline, PipelineEvent, PixelRect,
-    ProcessInfo, SpeakerRole, VisualTarget, WindowInfo,
+    FeedItem, MonitorInfo, Pipeline, PipelineEvent, PixelRect, ProcessInfo, SpeakerRole,
+    VisualTarget, WindowInfo,
 };
+#[cfg(windows)]
 use chrono::Utc;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
-use tokio::sync::{Mutex, mpsc};
+#[cfg(desktop)]
+use tauri::{PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(windows)]
+use tokio::sync::mpsc;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
@@ -608,38 +619,53 @@ async fn toggle_overlay(
     state: State<'_, RuntimeState>,
     visible: Option<bool>,
 ) -> Result<bool, String> {
-    let Some(win) = app.get_webview_window("overlay") else {
-        return Err("overlay window not found".into());
-    };
-    let should_show = match visible {
-        Some(v) => v,
-        None => !win.is_visible().unwrap_or(false),
-    };
-    if should_show {
-        let cfg = state.pipeline.config().await;
-        apply_overlay_settings(&app, &cfg);
-        if let Some(target) = &cfg.isolation.visual_target {
-            sync_overlay_rect(&app, target);
+    #[cfg(desktop)]
+    {
+        let Some(win) = app.get_webview_window("overlay") else {
+            return Err("overlay window not found".into());
+        };
+        let should_show = match visible {
+            Some(v) => v,
+            None => !win.is_visible().unwrap_or(false),
+        };
+        if should_show {
+            let cfg = state.pipeline.config().await;
+            apply_overlay_settings(&app, &cfg);
+            if let Some(target) = &cfg.isolation.visual_target {
+                sync_overlay_rect(&app, target);
+            }
+            win.show().map_err(|e| e.to_string())?;
+        } else {
+            win.hide().map_err(|e| e.to_string())?;
         }
-        win.show().map_err(|e| e.to_string())?;
-    } else {
-        win.hide().map_err(|e| e.to_string())?;
+        Ok(should_show)
     }
-    Ok(should_show)
+    #[cfg(mobile)]
+    {
+        let _ = (app, state, visible);
+        Ok(false)
+    }
 }
 
 fn apply_overlay_settings(app: &AppHandle, cfg: &AppConfig) {
-    let Some(win) = app.get_webview_window("overlay") else {
-        return;
-    };
-    let _ = win.set_ignore_cursor_events(cfg.overlay.click_through);
-    #[cfg(windows)]
-    if let Ok(hwnd) = win.hwnd() {
-        let _ = babellens_capture_win::overlay::configure_overlay_window(
-            hwnd.0 as isize,
-            cfg.overlay.click_through,
-            cfg.overlay.exclude_from_capture,
-        );
+    #[cfg(desktop)]
+    {
+        let Some(win) = app.get_webview_window("overlay") else {
+            return;
+        };
+        let _ = win.set_ignore_cursor_events(cfg.overlay.click_through);
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            let _ = babellens_capture_win::overlay::configure_overlay_window(
+                hwnd.0 as isize,
+                cfg.overlay.click_through,
+                cfg.overlay.exclude_from_capture,
+            );
+        }
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, cfg);
     }
 }
 
@@ -652,7 +678,10 @@ fn sync_overlay_rect(app: &AppHandle, target: &VisualTarget) {
         VisualTarget::Monitor { rect, .. } | VisualTarget::Region { rect } => Some(*rect),
     };
     #[cfg(not(windows))]
-    let rect: Option<PixelRect> = None;
+    let rect: Option<PixelRect> = {
+        let _ = target;
+        None
+    };
 
     if let Some(r) = rect {
         sync_overlay_to_pixel_rect(app, r);
@@ -660,11 +689,18 @@ fn sync_overlay_rect(app: &AppHandle, target: &VisualTarget) {
 }
 
 fn sync_overlay_to_pixel_rect(app: &AppHandle, rect: PixelRect) {
-    let Some(win) = app.get_webview_window("overlay") else {
-        return;
-    };
-    let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
-    let _ = win.set_size(PhysicalSize::new(rect.width.max(200), rect.height.max(120)));
+    #[cfg(desktop)]
+    {
+        let Some(win) = app.get_webview_window("overlay") else {
+            return;
+        };
+        let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+        let _ = win.set_size(PhysicalSize::new(rect.width.max(200), rect.height.max(120)));
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, rect);
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
