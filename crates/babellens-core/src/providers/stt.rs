@@ -225,9 +225,12 @@ impl SttProvider for GeminiStt {
 }
 
 /// Local Qwen3-ASR / Whisper provider backed by `sherpa-onnx` when compiled with `local-sherpa`.
+/// Keeps the loaded ONNX recognizer warm across utterances so models are loaded once, not per chunk.
 pub struct LocalSherpaStt {
     model_id: String,
     model_dir: PathBuf,
+    #[cfg(feature = "local-sherpa")]
+    recognizer: std::sync::Arc<std::sync::Mutex<Option<sherpa_onnx::OfflineRecognizer>>>,
 }
 
 impl LocalSherpaStt {
@@ -238,6 +241,8 @@ impl LocalSherpaStt {
         Ok(Self {
             model_id,
             model_dir,
+            #[cfg(feature = "local-sherpa")]
+            recognizer: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 }
@@ -260,25 +265,34 @@ impl SttProvider for LocalSherpaStt {
             let samples = chunk.samples.clone();
             let sample_rate = chunk.sample_rate;
             let duration_ms = (samples.len() as u64 * 1000) / sample_rate.max(1) as u64;
+            let slot = self.recognizer.clone();
 
             let text = tokio::task::spawn_blocking(move || -> Result<String> {
                 use sherpa_onnx::{
                     OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
                 };
-                let mut cfg = OfflineRecognizerConfig::default();
-                cfg.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
-                    conv_frontend: Some(dir.join("conv_frontend.onnx").to_string_lossy().into()),
-                    encoder: Some(dir.join("encoder.int8.onnx").to_string_lossy().into()),
-                    decoder: Some(dir.join("decoder.int8.onnx").to_string_lossy().into()),
-                    tokenizer: Some(dir.to_string_lossy().into()),
-                    ..Default::default()
-                };
-                let recognizer = OfflineRecognizer::create(&cfg).ok_or_else(|| {
-                    BabelError::Provider {
-                        provider: model_id.clone(),
-                        message: "failed to initialize sherpa-onnx Qwen3-ASR recognizer".into(),
-                    }
+                let mut guard = slot.lock().map_err(|_| BabelError::Provider {
+                    provider: model_id.clone(),
+                    message: "recognizer mutex poisoned".into(),
                 })?;
+                if guard.is_none() {
+                    let mut cfg = OfflineRecognizerConfig::default();
+                    cfg.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
+                        conv_frontend: Some(dir.join("conv_frontend.onnx").to_string_lossy().into()),
+                        encoder: Some(dir.join("encoder.int8.onnx").to_string_lossy().into()),
+                        decoder: Some(dir.join("decoder.int8.onnx").to_string_lossy().into()),
+                        tokenizer: Some(dir.to_string_lossy().into()),
+                        ..Default::default()
+                    };
+                    let rec = OfflineRecognizer::create(&cfg).ok_or_else(|| {
+                        BabelError::Provider {
+                            provider: model_id.clone(),
+                            message: "failed to initialize sherpa-onnx Qwen3-ASR recognizer".into(),
+                        }
+                    })?;
+                    *guard = Some(rec);
+                }
+                let recognizer = guard.as_ref().expect("initialized above");
                 let stream = recognizer.create_stream();
                 stream.accept_waveform(sample_rate as i32, &samples);
                 recognizer.decode(&stream);

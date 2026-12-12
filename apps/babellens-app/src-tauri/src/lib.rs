@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use babellens_core::audio::EnergySegmenter;
 use babellens_core::config::{AppConfig, VisionBackendKind};
@@ -10,8 +10,8 @@ use babellens_core::models::{
 };
 use babellens_core::providers::vision::{GeminiVision, OpenAiCompatVision, VisionProvider};
 use babellens_core::{
-    AudioChunk, FeedItem, MonitorInfo, Pipeline, PipelineEvent, PixelRect, ProcessInfo,
-    VisualTarget, WindowInfo,
+    AudioChunk, AudioSourceTarget, FeedItem, MonitorInfo, Pipeline, PipelineEvent, PixelRect,
+    ProcessInfo, SpeakerRole, VisualTarget, WindowInfo,
 };
 use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
@@ -24,8 +24,9 @@ struct RuntimeState {
     config_path: PathBuf,
     local_server: Mutex<LocalLlamaServer>,
     #[cfg(windows)]
-    audio_handle: Mutex<Option<babellens_capture_win::audio_loopback::AudioCaptureHandle>>,
-    audio_task: Mutex<Option<JoinHandle<()>>>,
+    audio_handles: Mutex<Vec<babellens_capture_win::audio_loopback::AudioCaptureHandle>>,
+    audio_tasks: Mutex<Vec<JoinHandle<()>>>,
+    conversation_active: Mutex<bool>,
     vision_task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -33,6 +34,7 @@ struct RuntimeState {
 struct RuntimeStatus {
     audio_running: bool,
     vision_running: bool,
+    conversation_running: bool,
     platform: &'static str,
     local_sherpa_compiled: bool,
 }
@@ -58,11 +60,13 @@ async fn save_config(
 
 #[tauri::command]
 async fn get_runtime_status(state: State<'_, RuntimeState>) -> Result<RuntimeStatus, String> {
-    let audio_running = state.audio_task.lock().await.is_some();
+    let audio_running = !state.audio_tasks.lock().await.is_empty();
     let vision_running = state.vision_task.lock().await.is_some();
+    let conversation_running = *state.conversation_active.lock().await;
     Ok(RuntimeStatus {
         audio_running,
         vision_running,
+        conversation_running,
         platform: std::env::consts::OS,
         local_sherpa_compiled: cfg!(feature = "local-sherpa"),
     })
@@ -132,6 +136,7 @@ async fn translate_manual(
     state: State<'_, RuntimeState>,
     text: String,
 ) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
     let (translated, provider, cached) = state
         .pipeline
         .translate_text(&text)
@@ -142,7 +147,55 @@ async fn translate_manual(
         "translated_text": translated,
         "provider": provider,
         "cached": cached,
+        "latency_ms": t0.elapsed().as_millis() as u64,
     }))
+}
+
+#[tauri::command]
+async fn send_conversation_text(
+    state: State<'_, RuntimeState>,
+    speaker: SpeakerRole,
+    text: String,
+) -> Result<Option<FeedItem>, String> {
+    state
+        .pipeline
+        .process_conversation_text(speaker, &text)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+async fn spawn_windows_audio_stream(
+    state: &RuntimeState,
+    target: AudioSourceTarget,
+    speaker: SpeakerRole,
+    max_chunk_ms: u64,
+) -> Result<(), String> {
+    let (tx, mut rx) = mpsc::channel::<Vec<f32>>(64);
+    let handle = babellens_capture_win::audio_loopback::start_audio_capture(target, tx)
+        .map_err(|e| e.to_string())?;
+    state.audio_handles.lock().await.push(handle);
+
+    let pipeline = state.pipeline.clone();
+    let task = tokio::spawn(async move {
+        let mut segmenter = EnergySegmenter::new(16_000, 0.015, 500, max_chunk_ms);
+        while let Some(samples) = rx.recv().await {
+            if let Some(utterance) = segmenter.push(&samples) {
+                let chunk = AudioChunk {
+                    samples: utterance,
+                    sample_rate: 16_000,
+                    timestamp: Utc::now(),
+                };
+                if let Err(e) = pipeline.process_speaker_audio_chunk(&chunk, speaker).await {
+                    pipeline.emit(PipelineEvent::Error {
+                        message: format!("Audio pipeline error: {e}"),
+                    });
+                }
+            }
+        }
+    });
+    state.audio_tasks.lock().await.push(task);
+    Ok(())
 }
 
 #[tauri::command]
@@ -152,37 +205,15 @@ async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
     #[cfg(windows)]
     {
         let cfg = state.pipeline.config().await;
-        let target = cfg.isolation.audio_target.clone();
-        let (tx, mut rx) = mpsc::channel::<Vec<f32>>(64);
-        let handle = babellens_capture_win::audio_loopback::start_audio_capture(target, tx)
-            .map_err(|e| e.to_string())?;
-        *state.audio_handle.lock().await = Some(handle);
-
-        let pipeline = state.pipeline.clone();
         let max_chunk_ms = (cfg.stt.max_chunk_secs.clamp(2.0, 20.0) * 1000.0) as u64;
-        let task = tokio::spawn(async move {
-            let mut segmenter = EnergySegmenter::new(16_000, 0.015, 550, max_chunk_ms);
-            while let Some(samples) = rx.recv().await {
-                if let Some(utterance) = segmenter.push(&samples) {
-                    let chunk = AudioChunk {
-                        samples: utterance,
-                        sample_rate: 16_000,
-                        timestamp: Utc::now(),
-                    };
-                    if let Err(e) = pipeline.process_audio_chunk(&chunk).await {
-                        pipeline.emit(PipelineEvent::Error {
-                            message: format!("Audio pipeline error: {e}"),
-                        });
-                    }
-                }
-            }
-        });
-        *state.audio_task.lock().await = Some(task);
-        state.pipeline.emit(PipelineEvent::StatusChanged {
-            audio_running: true,
-            vision_running: state.vision_task.lock().await.is_some(),
-            message: "Audio capture started".into(),
-        });
+        spawn_windows_audio_stream(
+            &state,
+            cfg.isolation.audio_target.clone(),
+            SpeakerRole::Unknown,
+            max_chunk_ms,
+        )
+        .await?;
+        emit_status(&state, "Audio capture started").await;
         Ok(())
     }
 
@@ -192,25 +223,118 @@ async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
     }
 }
 
+/// Start two-way Conversation Mode:
+/// - Dual-channel Windows mode: Microphone -> Person 1 AND Isolated App/System Loopback -> Person 2 simultaneously.
+/// - Single-mic mode: Microphone tagged with `cfg.conversation.active_speaker`.
+#[tauri::command]
+async fn start_conversation(state: State<'_, RuntimeState>) -> Result<(), String> {
+    stop_audio_inner(&state).await;
+
+    #[cfg(windows)]
+    {
+        let cfg = state.pipeline.config().await;
+        let max_chunk_ms = (cfg.stt.max_chunk_secs.clamp(2.0, 20.0) * 1000.0) as u64;
+
+        if cfg.conversation.dual_channel_windows {
+            // Person 1: Microphone
+            let mic_res = spawn_windows_audio_stream(
+                &state,
+                AudioSourceTarget::Microphone { device_name: None },
+                SpeakerRole::Person1,
+                max_chunk_ms,
+            )
+            .await;
+
+            // Person 2: Isolated App (or System Loopback if mic was selected as isolation target)
+            let remote_target = match &cfg.isolation.audio_target {
+                AudioSourceTarget::Microphone { .. } => AudioSourceTarget::SystemLoopback,
+                other => other.clone(),
+            };
+            let remote_res = spawn_windows_audio_stream(
+                &state,
+                remote_target,
+                SpeakerRole::Person2,
+                max_chunk_ms,
+            )
+            .await;
+
+            if mic_res.is_err() && remote_res.is_err() {
+                return Err(format!(
+                    "Could not start conversation audio streams (mic: {:?}, remote: {:?})",
+                    mic_res.err(),
+                    remote_res.err()
+                ));
+            }
+            if let Err(e) = mic_res {
+                state.pipeline.emit(PipelineEvent::Warning {
+                    message: format!("Person 1 mic unavailable ({e}); listening to Person 2 only"),
+                });
+            }
+            if let Err(e) = remote_res {
+                state.pipeline.emit(PipelineEvent::Warning {
+                    message: format!("Person 2 app audio unavailable ({e}); listening to Person 1 only"),
+                });
+            }
+        } else {
+            spawn_windows_audio_stream(
+                &state,
+                AudioSourceTarget::Microphone { device_name: None },
+                cfg.conversation.active_speaker,
+                max_chunk_ms,
+            )
+            .await?;
+        }
+
+        *state.conversation_active.lock().await = true;
+        emit_status(&state, "2-Way Conversation mode started (Person 1 ↔ Person 2)").await;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        Err("Conversation capture on Android uses the mobile audio plugin".into())
+    }
+}
+
+#[tauri::command]
+async fn stop_conversation(state: State<'_, RuntimeState>) -> Result<(), String> {
+    stop_audio_inner(&state).await;
+    emit_status(&state, "Conversation mode stopped").await;
+    Ok(())
+}
+
 #[tauri::command]
 async fn stop_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
     stop_audio_inner(&state).await;
-    state.pipeline.emit(PipelineEvent::StatusChanged {
-        audio_running: false,
-        vision_running: state.vision_task.lock().await.is_some(),
-        message: "Audio capture stopped".into(),
-    });
+    emit_status(&state, "Audio capture stopped").await;
     Ok(())
 }
 
 async fn stop_audio_inner(state: &RuntimeState) {
     #[cfg(windows)]
-    if let Some(mut handle) = state.audio_handle.lock().await.take() {
-        handle.stop();
+    {
+        let mut handles = state.audio_handles.lock().await;
+        for mut h in handles.drain(..) {
+            h.stop();
+        }
     }
-    if let Some(task) = state.audio_task.lock().await.take() {
-        task.abort();
+    let mut tasks = state.audio_tasks.lock().await;
+    for t in tasks.drain(..) {
+        t.abort();
     }
+    *state.conversation_active.lock().await = false;
+}
+
+async fn emit_status(state: &RuntimeState, message: &str) {
+    let audio_running = !state.audio_tasks.lock().await.is_empty();
+    let vision_running = state.vision_task.lock().await.is_some();
+    let conversation_running = *state.conversation_active.lock().await;
+    state.pipeline.emit(PipelineEvent::StatusChanged {
+        audio_running,
+        vision_running,
+        conversation_running,
+        message: message.to_string(),
+    });
 }
 
 #[tauri::command]
@@ -278,22 +402,14 @@ async fn start_live_vision(
     });
 
     *state.vision_task.lock().await = Some(task);
-    state.pipeline.emit(PipelineEvent::StatusChanged {
-        audio_running: state.audio_task.lock().await.is_some(),
-        vision_running: true,
-        message: "Live Vision watcher started".into(),
-    });
+    emit_status(&state, "Live Vision watcher started").await;
     Ok(())
 }
 
 #[tauri::command]
 async fn stop_live_vision(state: State<'_, RuntimeState>) -> Result<(), String> {
     stop_vision_inner(&state).await;
-    state.pipeline.emit(PipelineEvent::StatusChanged {
-        audio_running: state.audio_task.lock().await.is_some(),
-        vision_running: false,
-        message: "Live Vision watcher stopped".into(),
-    });
+    emit_status(&state, "Live Vision watcher stopped").await;
     Ok(())
 }
 
@@ -313,12 +429,14 @@ async fn run_single_vision_pass(
     #[cfg(windows)]
     {
         let target_clone = target.clone();
+        let t_cap = Instant::now();
         let frame = tokio::task::spawn_blocking(move || {
             babellens_capture_win::screen_capture::capture_target(&target_clone)
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
+        let capture_ms = t_cap.elapsed().as_millis() as u64;
 
         if frame.is_all_black() {
             return Err("Captured frame is solid black (window may be minimized or DRM-protected)".into());
@@ -334,7 +452,6 @@ async fn run_single_vision_pass(
             *prev_slot = Some(frame.bgra.clone());
         }
 
-        // Keep overlay aligned to target window if it moved/resized.
         sync_overlay_to_pixel_rect(app, frame.screen_rect);
 
         match cfg.vision.backend {
@@ -343,44 +460,59 @@ async fn run_single_vision_pass(
                 let w = frame.width;
                 let h = frame.height;
                 let rect = frame.screen_rect;
+                let t_ocr = Instant::now();
                 let blocks = tokio::task::spawn_blocking(move || {
                     babellens_capture_win::win_ocr::recognize_frame(&frame, lang.as_deref())
                 })
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
+                let ocr_ms = t_ocr.elapsed().as_millis() as u64;
 
                 pipeline
-                    .process_ocr_blocks(blocks, w, h, "windows-ocr", Some(rect))
+                    .process_ocr_blocks(blocks, w, h, "windows-ocr", Some(rect), capture_ms, ocr_ms)
                     .await
                     .map_err(|e| e.to_string())
             }
             VisionBackendKind::VisionLlmOpenAiCompat => {
-                let png = frame.encode_png().map_err(|e| e.to_string())?;
+                let t_vlm = Instant::now();
+                // Downscale to <=1280px wide RGB PNG for ~75% smaller payload and much faster VLM inference
+                let png = frame.encode_png_max_width(1280).map_err(|e| e.to_string())?;
                 let vlm = OpenAiCompatVision::new(
                     format!("vlm:{}", cfg.vision.vlm_custom.model),
                     cfg.vision.vlm_custom.clone(),
                 )
                 .map_err(|e| e.to_string())?;
-                let res = vlm
+                let mut res = vlm
                     .recognize_and_translate(&png, frame.width, frame.height, &cfg.target_language)
                     .await
                     .map_err(|e| e.to_string())?;
+                let vlm_ms = t_vlm.elapsed().as_millis() as u64;
+                res.latency.capture_ms = capture_ms;
+                res.latency.inference_ms = vlm_ms;
+                res.latency.total_ms = capture_ms + vlm_ms;
+                res.latency.translated_count = res.blocks.len();
                 Ok(Some(
                     pipeline.publish_vlm_result(res, Some(frame.screen_rect)).await,
                 ))
             }
             VisionBackendKind::VisionLlmGemini => {
-                let png = frame.encode_png().map_err(|e| e.to_string())?;
+                let t_vlm = Instant::now();
+                let png = frame.encode_png_max_width(1280).map_err(|e| e.to_string())?;
                 let vlm = GeminiVision::new(
                     cfg.vision.gemini_api_key.clone(),
                     cfg.vision.gemini_model.clone(),
                 )
                 .map_err(|e| e.to_string())?;
-                let res = vlm
+                let mut res = vlm
                     .recognize_and_translate(&png, frame.width, frame.height, &cfg.target_language)
                     .await
                     .map_err(|e| e.to_string())?;
+                let vlm_ms = t_vlm.elapsed().as_millis() as u64;
+                res.latency.capture_ms = capture_ms;
+                res.latency.inference_ms = vlm_ms;
+                res.latency.total_ms = capture_ms + vlm_ms;
+                res.latency.translated_count = res.blocks.len();
                 Ok(Some(
                     pipeline.publish_vlm_result(res, Some(frame.screen_rect)).await,
                 ))
@@ -535,6 +667,32 @@ fn sync_overlay_to_pixel_rect(app: &AppHandle, rect: PixelRect) {
     let _ = win.set_size(PhysicalSize::new(rect.width.max(200), rect.height.max(120)));
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn register_desktop_shortcuts(app: &AppHandle, cfg: &AppConfig) {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+    let snip_key = cfg.hotkeys.snip_translate.clone();
+    let overlay_key = cfg.hotkeys.toggle_overlay.clone();
+
+    let app_for_snip = app.clone();
+    if let Err(e) = app.global_shortcut().on_shortcut(snip_key.as_str(), move |_app, _sc, evt| {
+        if evt.state() == ShortcutState::Pressed {
+            let _ = app_for_snip.emit("hotkey-triggered", "snip_translate");
+        }
+    }) {
+        warn!("Could not register shortcut '{snip_key}': {e}");
+    }
+
+    let app_for_ovl = app.clone();
+    if let Err(e) = app.global_shortcut().on_shortcut(overlay_key.as_str(), move |_app, _sc, evt| {
+        if evt.state() == ShortcutState::Pressed {
+            let _ = app_for_ovl.emit("hotkey-triggered", "toggle_overlay");
+        }
+    }) {
+        warn!("Could not register shortcut '{overlay_key}': {e}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -554,8 +712,9 @@ pub fn run() {
         config_path,
         local_server: Mutex::new(LocalLlamaServer::new(18421)),
         #[cfg(windows)]
-        audio_handle: Mutex::new(None),
-        audio_task: Mutex::new(None),
+        audio_handles: Mutex::new(Vec::new()),
+        audio_tasks: Mutex::new(Vec::new()),
+        conversation_active: Mutex::new(false),
         vision_task: Mutex::new(None),
     };
 
@@ -571,7 +730,9 @@ pub fn run() {
             let app_handle = app.handle().clone();
             apply_overlay_settings(&app_handle, &initial_cfg);
 
-            // Forward PipelineEvent broadcast stream to both `main` and `overlay` webviews.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            register_desktop_shortcuts(&app_handle, &initial_cfg);
+
             let mut rx = pipeline.subscribe();
             tauri::async_runtime::spawn(async move {
                 while let Ok(evt) = rx.recv().await {
@@ -595,8 +756,11 @@ pub fn run() {
             get_history,
             clear_history,
             translate_manual,
+            send_conversation_text,
             start_audio,
             stop_audio,
+            start_conversation,
+            stop_conversation,
             capture_once,
             start_live_vision,
             stop_live_vision,

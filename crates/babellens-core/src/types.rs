@@ -123,6 +123,17 @@ pub struct OcrTextBlock {
     pub confidence: Option<f32>,
 }
 
+/// Per-stage latency telemetry (milliseconds) attached to feed items.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LatencyMetrics {
+    pub capture_ms: u64,
+    pub inference_ms: u64,
+    pub translate_ms: u64,
+    pub total_ms: u64,
+    pub cache_hits: usize,
+    pub translated_count: usize,
+}
+
 /// Output from a Vision / OCR pass on a captured frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionFrameResult {
@@ -133,7 +144,18 @@ pub struct VisionFrameResult {
     pub frame_width: u32,
     pub frame_height: u32,
     pub provider: String,
+    pub latency: LatencyMetrics,
     pub timestamp: DateTime<Utc>,
+}
+
+/// Speaker identity for two-way conversation mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerRole {
+    Person1,
+    Person2,
+    #[default]
+    Unknown,
 }
 
 /// Combined feed item stored in session history and emitted to UI.
@@ -142,12 +164,15 @@ pub struct VisionFrameResult {
 pub enum FeedItem {
     Speech {
         id: Uuid,
+        speaker: SpeakerRole,
+        speaker_label: String,
         transcript: String,
         translation: Option<String>,
         source_language: Option<String>,
         target_language: String,
         stt_provider: String,
         translate_provider: Option<String>,
+        latency: LatencyMetrics,
         timestamp: DateTime<Utc>,
     },
     Vision {
@@ -171,6 +196,7 @@ pub enum PipelineEvent {
     StatusChanged {
         audio_running: bool,
         vision_running: bool,
+        conversation_running: bool,
         message: String,
     },
     Warning {

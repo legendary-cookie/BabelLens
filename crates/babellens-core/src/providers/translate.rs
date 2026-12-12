@@ -15,6 +15,20 @@ pub trait TranslateProvider: Send + Sync {
         source_lang: Option<&str>,
         target_lang: &str,
     ) -> Result<TranslationResult>;
+
+    /// Batch-translate multiple strings in a single request when supported by the provider.
+    async fn translate_batch(
+        &self,
+        texts: &[String],
+        source_lang: Option<&str>,
+        target_lang: &str,
+    ) -> Result<Vec<TranslationResult>> {
+        let mut out = Vec::with_capacity(texts.len());
+        for t in texts {
+            out.push(self.translate(t, source_lang, target_lang).await?);
+        }
+        Ok(out)
+    }
 }
 
 /// OpenAI-compatible `/v1/chat/completions` translator.
@@ -133,6 +147,104 @@ impl TranslateProvider for OpenAiCompatTranslator {
             cached: false,
         })
     }
+
+    async fn translate_batch(
+        &self,
+        texts: &[String],
+        source_lang: Option<&str>,
+        target_lang: &str,
+    ) -> Result<Vec<TranslationResult>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        if texts.len() == 1 {
+            return Ok(vec![self.translate(&texts[0], source_lang, target_lang).await?]);
+        }
+
+        let input_json = serde_json::to_string(texts)?;
+        let src_clause = match source_lang {
+            Some(src) if !src.is_empty() && src != "auto" => format!(" from {src}"),
+            _ => String::new(),
+        };
+        let user_msg = format!(
+            "Translate each string in this JSON array{src_clause} to {target_lang}. \
+             Return ONLY a JSON array of strings of the exact same length ({}) in the same order, with no markdown or commentary:\n{input_json}",
+            texts.len()
+        );
+
+        let payload = serde_json::json!({
+            "model": self.cfg.model,
+            "temperature": 0.1,
+            "messages": [
+                { "role": "system", "content": self.system_prompt },
+                { "role": "user", "content": user_msg }
+            ]
+        });
+
+        let headers = build_headers(&self.cfg.api_key, &self.cfg.extra_headers)?;
+        let url = join_url(&self.cfg.base_url, "chat/completions");
+
+        let resp = self
+            .client
+            .post(&url)
+            .headers(headers)
+            .json(&payload)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            return Err(BabelError::Provider {
+                provider: self.label.clone(),
+                message: format!("HTTP {status}: {body}"),
+            });
+        }
+
+        let parsed: ChatCompletionResp = serde_json::from_str(&body)?;
+        let raw_content = parsed
+            .choices
+            .first()
+            .map(|c| strip_think_tags(&c.message.content))
+            .unwrap_or_default();
+
+        if let Some(items) = parse_json_string_array(&raw_content, texts.len()) {
+            return Ok(texts
+                .iter()
+                .zip(items)
+                .map(|(src, tr)| TranslationResult {
+                    source_text: src.clone(),
+                    translated_text: tr,
+                    source_language: source_lang.map(str::to_string),
+                    target_language: target_lang.to_string(),
+                    provider: self.label.clone(),
+                    cached: false,
+                })
+                .collect());
+        }
+
+        // Graceful fallback if a small local model ignored JSON array formatting
+        let mut out = Vec::with_capacity(texts.len());
+        for t in texts {
+            out.push(self.translate(t, source_lang, target_lang).await?);
+        }
+        Ok(out)
+    }
+}
+
+fn parse_json_string_array(raw: &str, expected_len: usize) -> Option<Vec<String>> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let arr: Vec<String> = serde_json::from_str(cleaned).ok()?;
+    if arr.len() == expected_len {
+        Some(arr)
+    } else {
+        None
+    }
 }
 
 /// Strip `<think>...</think>` blocks emitted by reasoning models like Qwen3 if present.
@@ -249,6 +361,65 @@ impl TranslateProvider for DeepLTranslator {
             provider: "deepl".into(),
             cached: false,
         })
+    }
+
+    async fn translate_batch(
+        &self,
+        texts: &[String],
+        source_lang: Option<&str>,
+        target_lang: &str,
+    ) -> Result<Vec<TranslationResult>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.api_key.trim().is_empty() {
+            return Err(BabelError::Config("DeepL API key is empty".into()));
+        }
+        let mut body = serde_json::json!({
+            "text": texts,
+            "target_lang": target_lang.to_uppercase(),
+        });
+        if let Some(src) = source_lang
+            && !src.is_empty()
+            && src != "auto"
+        {
+            body["source_lang"] = serde_json::json!(src.to_uppercase());
+        }
+
+        let url = join_url(&self.base_url, "translate");
+        let resp = self
+            .client
+            .post(&url)
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("DeepL-Auth-Key {}", self.api_key.trim()),
+            )
+            .json(&body)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let raw = resp.text().await?;
+        if !status.is_success() {
+            return Err(BabelError::Provider {
+                provider: "deepl".into(),
+                message: format!("HTTP {status}: {raw}"),
+            });
+        }
+
+        let parsed: DeepLResp = serde_json::from_str(&raw)?;
+        Ok(texts
+            .iter()
+            .zip(parsed.translations)
+            .map(|(src, item)| TranslationResult {
+                source_text: src.clone(),
+                translated_text: item.text,
+                source_language: item.detected_source_language,
+                target_language: target_lang.to_string(),
+                provider: "deepl".into(),
+                cached: false,
+            })
+            .collect())
     }
 }
 

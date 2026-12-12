@@ -78,13 +78,16 @@ pub fn encode_wav_i16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     buf
 }
 
-/// Simple energy-gated utterance segmenter (used when Silero VAD is disabled or not yet downloaded).
+/// Energy-gated utterance segmenter with a 150 ms pre-roll ring buffer so the first syllable
+/// of speech is never clipped when voice activity begins.
 #[derive(Debug)]
 pub struct EnergySegmenter {
     sample_rate: u32,
     rms_threshold: f32,
     silence_ms_to_flush: u64,
     max_chunk_ms: u64,
+    preroll_max_samples: usize,
+    preroll: Vec<f32>,
     buffer: Vec<f32>,
     speech_active: bool,
     silent_samples: usize,
@@ -92,11 +95,14 @@ pub struct EnergySegmenter {
 
 impl EnergySegmenter {
     pub fn new(sample_rate: u32, rms_threshold: f32, silence_ms_to_flush: u64, max_chunk_ms: u64) -> Self {
+        let preroll_max_samples = (sample_rate as usize * 150) / 1000;
         Self {
             sample_rate,
             rms_threshold,
             silence_ms_to_flush,
             max_chunk_ms,
+            preroll_max_samples,
+            preroll: Vec::with_capacity(preroll_max_samples),
             buffer: Vec::new(),
             speech_active: false,
             silent_samples: 0,
@@ -113,6 +119,10 @@ impl EnergySegmenter {
         let max_samples = (self.sample_rate as u64 * self.max_chunk_ms / 1000) as usize;
 
         if energy >= self.rms_threshold {
+            if !self.speech_active && !self.preroll.is_empty() {
+                self.buffer.extend_from_slice(&self.preroll);
+                self.preroll.clear();
+            }
             self.speech_active = true;
             self.silent_samples = 0;
             self.buffer.extend_from_slice(samples);
@@ -124,6 +134,13 @@ impl EnergySegmenter {
                 self.silent_samples = 0;
                 let out = std::mem::take(&mut self.buffer);
                 return Some(out);
+            }
+        } else {
+            // Keep rolling 150 ms pre-roll while idle
+            self.preroll.extend_from_slice(samples);
+            if self.preroll.len() > self.preroll_max_samples {
+                let excess = self.preroll.len() - self.preroll_max_samples;
+                self.preroll.drain(0..excess);
             }
         }
 
@@ -140,6 +157,7 @@ impl EnergySegmenter {
     pub fn flush(&mut self) -> Option<Vec<f32>> {
         self.speech_active = false;
         self.silent_samples = 0;
+        self.preroll.clear();
         if self.buffer.is_empty() {
             None
         } else {
@@ -182,6 +200,7 @@ mod tests {
         assert!(seg.push(&quiet).is_none());
         assert!(seg.push(&quiet).is_none());
         let chunk = seg.push(&quiet).expect("should emit after 300ms silence");
-        assert_eq!(chunk.len(), 1600 * 4);
+        // Includes 100ms pre-roll + 100ms loud + 300ms trailing silence = 500ms
+        assert_eq!(chunk.len(), 1600 * 5);
     }
 }

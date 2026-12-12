@@ -1,5 +1,6 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
@@ -10,17 +11,22 @@ use crate::error::Result;
 use crate::providers::stt::{SttProvider, build_stt_provider};
 use crate::providers::translate::{TranslateProvider, build_translate_provider};
 use crate::types::{
-    AudioChunk, FeedItem, OcrTextBlock, PipelineEvent, PixelRect, VisionFrameResult,
+    AudioChunk, FeedItem, LatencyMetrics, OcrTextBlock, PipelineEvent, PixelRect, SpeakerRole,
+    VisionFrameResult,
 };
 
 const MAX_HISTORY: usize = 500;
 
-/// Central cross-platform pipeline orchestrator.
+/// Central cross-platform pipeline orchestrator with warm provider caching,
+/// batched OCR translation, LRU deduplication, and per-stage latency telemetry.
 pub struct Pipeline {
     config: Arc<RwLock<AppConfig>>,
     cache: Arc<TranslationCache>,
     history: Arc<RwLock<VecDeque<FeedItem>>>,
     events_tx: broadcast::Sender<PipelineEvent>,
+    /// Warm cached providers (reused across frames/chunks to keep HTTP/2 pools & ONNX models hot).
+    cached_stt: RwLock<Option<Arc<dyn SttProvider>>>,
+    cached_translate: RwLock<Option<Arc<dyn TranslateProvider>>>,
 }
 
 impl Pipeline {
@@ -28,9 +34,11 @@ impl Pipeline {
         let (events_tx, _) = broadcast::channel(256);
         Self {
             config: Arc::new(RwLock::new(config)),
-            cache: Arc::new(TranslationCache::new(2048)),
+            cache: Arc::new(TranslationCache::new(4096)),
             history: Arc::new(RwLock::new(VecDeque::with_capacity(MAX_HISTORY))),
             events_tx,
+            cached_stt: RwLock::new(None),
+            cached_translate: RwLock::new(None),
         }
     }
 
@@ -44,6 +52,8 @@ impl Pipeline {
 
     pub async fn update_config(&self, new_cfg: AppConfig) {
         *self.config.write().await = new_cfg;
+        *self.cached_stt.write().await = None;
+        *self.cached_translate.write().await = None;
         self.cache.clear();
     }
 
@@ -59,6 +69,24 @@ impl Pipeline {
         let _ = self.events_tx.send(event);
     }
 
+    async fn get_stt_provider(&self, cfg: &AppConfig) -> Result<Arc<dyn SttProvider>> {
+        if let Some(p) = self.cached_stt.read().await.as_ref() {
+            return Ok(p.clone());
+        }
+        let built: Arc<dyn SttProvider> = Arc::from(build_stt_provider(cfg)?);
+        *self.cached_stt.write().await = Some(built.clone());
+        Ok(built)
+    }
+
+    async fn get_translate_provider(&self, cfg: &AppConfig) -> Result<Arc<dyn TranslateProvider>> {
+        if let Some(p) = self.cached_translate.read().await.as_ref() {
+            return Ok(p.clone());
+        }
+        let built: Arc<dyn TranslateProvider> = Arc::from(build_translate_provider(cfg)?);
+        *self.cached_translate.write().await = Some(built.clone());
+        Ok(built)
+    }
+
     async fn push_history(&self, item: FeedItem) {
         let mut h = self.history.write().await;
         if h.len() >= MAX_HISTORY {
@@ -69,12 +97,17 @@ impl Pipeline {
         self.emit(PipelineEvent::FeedItem(item));
     }
 
-    /// Translate text with LRU cache lookup using the currently configured translator.
+    /// Translate text with LRU cache lookup using the warm cached translator.
     pub async fn translate_text(&self, text: &str) -> Result<(String, String, bool)> {
         let cfg = self.config().await;
-        let translator = build_translate_provider(&cfg)?;
-        self.translate_with(translator.as_ref(), text, &cfg.source_language, &cfg.target_language)
-            .await
+        let translator = self.get_translate_provider(&cfg).await?;
+        self.translate_with(
+            translator.as_ref(),
+            text,
+            &cfg.source_language,
+            &cfg.target_language,
+        )
+        .await
     }
 
     pub async fn translate_with(
@@ -85,8 +118,8 @@ impl Pipeline {
         target_lang: &str,
     ) -> Result<(String, String, bool)> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok((String::new(), translator.name().to_string(), false));
+        if trimmed.is_empty() || !needs_translation(trimmed) {
+            return Ok((trimmed.to_string(), translator.name().to_string(), true));
         }
 
         if let Some(hit) = self
@@ -109,17 +142,84 @@ impl Pipeline {
         Ok((res.translated_text, res.provider, false))
     }
 
-    /// Run STT (and optional translation) on a 16 kHz mono audio chunk.
+    /// Run STT (and optional translation) on a 16 kHz mono audio chunk using warm cached providers.
     pub async fn process_audio_chunk(&self, chunk: &AudioChunk) -> Result<Option<FeedItem>> {
+        self.process_speaker_audio_chunk(chunk, SpeakerRole::Unknown)
+            .await
+    }
+
+    /// Run STT + two-way directional translation for a specific identified speaker (`Person1` or `Person2`).
+    pub async fn process_speaker_audio_chunk(
+        &self,
+        chunk: &AudioChunk,
+        speaker: SpeakerRole,
+    ) -> Result<Option<FeedItem>> {
         let cfg = self.config().await;
-        let stt = build_stt_provider(&cfg)?;
+        let stt = self.get_stt_provider(&cfg).await?;
         let translator = if cfg.translate.enabled {
-            Some(build_translate_provider(&cfg)?)
+            Some(self.get_translate_provider(&cfg).await?)
         } else {
             None
         };
-        self.process_audio_chunk_with(stt.as_ref(), translator.as_deref(), chunk, &cfg)
+        self.process_audio_chunk_with(stt.as_ref(), translator.as_deref(), chunk, &cfg, speaker)
             .await
+    }
+
+    /// Translate a manual conversation turn typed by Person 1 or Person 2 and append to the live feed.
+    pub async fn process_conversation_text(
+        &self,
+        speaker: SpeakerRole,
+        text: &str,
+    ) -> Result<Option<FeedItem>> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let cfg = self.config().await;
+        let (speaker_label, src_lang, dst_lang) = resolve_speaker_routing(&cfg, speaker);
+        let t_tr = Instant::now();
+        let (translation, translate_provider, cached) = if cfg.translate.enabled {
+            let tr = self.get_translate_provider(&cfg).await?;
+            let (out, prov, hit) = self
+                .translate_with(tr.as_ref(), trimmed, &src_lang, &dst_lang)
+                .await?;
+            (Some(out), Some(prov), hit)
+        } else {
+            (None, None, false)
+        };
+        let translate_ms = t_tr.elapsed().as_millis() as u64;
+        let subtitle_text = format!(
+            "{}: {}",
+            speaker_label,
+            translation.as_deref().unwrap_or(trimmed)
+        );
+        let item = FeedItem::Speech {
+            id: Uuid::new_v4(),
+            speaker,
+            speaker_label,
+            transcript: trimmed.to_string(),
+            translation,
+            source_language: Some(src_lang),
+            target_language: dst_lang,
+            stt_provider: "manual".into(),
+            translate_provider,
+            latency: LatencyMetrics {
+                capture_ms: 0,
+                inference_ms: 0,
+                translate_ms,
+                total_ms: translate_ms,
+                cache_hits: usize::from(cached),
+                translated_count: usize::from(!cached),
+            },
+            timestamp: chrono::Utc::now(),
+        };
+        self.push_history(item.clone()).await;
+        self.emit(PipelineEvent::OverlayUpdate {
+            blocks: Vec::new(),
+            subtitle: Some(subtitle_text),
+            target_rect: None,
+        });
+        Ok(Some(item))
     }
 
     pub async fn process_audio_chunk_with(
@@ -128,39 +228,60 @@ impl Pipeline {
         translator: Option<&dyn TranslateProvider>,
         chunk: &AudioChunk,
         cfg: &AppConfig,
+        speaker: SpeakerRole,
     ) -> Result<Option<FeedItem>> {
-        let seg = stt
-            .transcribe(chunk, Some(cfg.source_language.as_str()))
-            .await?;
+        let (speaker_label, src_hint, target_lang) = resolve_speaker_routing(cfg, speaker);
+        let t_start = Instant::now();
+        let t_stt = Instant::now();
+        let seg = stt.transcribe(chunk, Some(src_hint.as_str())).await?;
+        let inference_ms = t_stt.elapsed().as_millis() as u64;
         if seg.text.trim().is_empty() {
             return Ok(None);
         }
 
+        let t_tr = Instant::now();
+        let mut cache_hits = 0usize;
         let (translation, translate_provider) = if let Some(tr) = translator {
-            let src = seg
-                .detected_language
-                .as_deref()
-                .unwrap_or(cfg.source_language.as_str());
-            let (translated, prov, _) = self
-                .translate_with(tr, &seg.text, src, &cfg.target_language)
+            let src = seg.detected_language.as_deref().unwrap_or(src_hint.as_str());
+            let (translated, prov, cached) = self
+                .translate_with(tr, &seg.text, src, &target_lang)
                 .await?;
+            if cached {
+                cache_hits = 1;
+            }
             (Some(translated), Some(prov))
         } else {
             (None, None)
         };
+        let translate_ms = t_tr.elapsed().as_millis() as u64;
 
-        let subtitle_text = translation
-            .clone()
-            .unwrap_or_else(|| seg.text.clone());
+        let subtitle_text = match speaker {
+            SpeakerRole::Unknown => translation.clone().unwrap_or_else(|| seg.text.clone()),
+            _ => format!(
+                "{}: {}",
+                speaker_label,
+                translation.as_deref().unwrap_or(&seg.text)
+            ),
+        };
 
         let item = FeedItem::Speech {
             id: seg.id,
+            speaker,
+            speaker_label,
             transcript: seg.text,
             translation,
             source_language: seg.detected_language,
-            target_language: cfg.target_language.clone(),
+            target_language: target_lang,
             stt_provider: seg.provider,
             translate_provider,
+            latency: LatencyMetrics {
+                capture_ms: 0,
+                inference_ms,
+                translate_ms,
+                total_ms: t_start.elapsed().as_millis() as u64,
+                cache_hits,
+                translated_count: usize::from(translator.is_some()),
+            },
             timestamp: seg.timestamp,
         };
 
@@ -174,7 +295,8 @@ impl Pipeline {
         Ok(Some(item))
     }
 
-    /// Translate OCR blocks from native OS OCR (Windows.Media.Ocr / Android ML Kit) and emit overlay + feed events.
+    /// Translate OCR blocks in a SINGLE batched request (skipping cached & non-translatable lines),
+    /// recording exact capture + OCR + translation latency.
     pub async fn process_ocr_blocks(
         &self,
         mut blocks: Vec<OcrTextBlock>,
@@ -182,30 +304,86 @@ impl Pipeline {
         frame_height: u32,
         ocr_provider: &str,
         target_rect: Option<PixelRect>,
+        capture_ms: u64,
+        ocr_ms: u64,
     ) -> Result<Option<FeedItem>> {
         if blocks.is_empty() {
             return Ok(None);
         }
         let cfg = self.config().await;
         let translator = if cfg.translate.enabled {
-            Some(build_translate_provider(&cfg)?)
+            Some(self.get_translate_provider(&cfg).await?)
         } else {
             None
         };
 
+        let t_tr = Instant::now();
+        let mut cache_hits = 0usize;
+        let mut translated_count = 0usize;
         let mut translate_provider_name = None;
+
         if let Some(tr) = translator.as_deref() {
-            for block in &mut blocks {
-                if block.text.trim().is_empty() {
+            let prov_name = tr.name();
+            translate_provider_name = Some(prov_name.to_string());
+
+            // 1. Resolve cached & non-translatable blocks immediately; collect unique misses.
+            let mut misses_order: Vec<String> = Vec::new();
+            let mut misses_map: HashMap<String, Vec<usize>> = HashMap::new();
+
+            for (idx, block) in blocks.iter_mut().enumerate() {
+                let trimmed = block.text.trim();
+                if trimmed.is_empty() || !needs_translation(trimmed) {
+                    block.translated_text = Some(trimmed.to_string());
+                    cache_hits += 1;
                     continue;
                 }
-                let (translated, prov, _) = self
-                    .translate_with(tr, &block.text, &cfg.source_language, &cfg.target_language)
+                if let Some(hit) = self.cache.get(
+                    trimmed,
+                    &cfg.source_language,
+                    &cfg.target_language,
+                    prov_name,
+                ) {
+                    block.translated_text = Some(hit);
+                    cache_hits += 1;
+                } else {
+                    misses_map
+                        .entry(trimmed.to_string())
+                        .or_insert_with(|| {
+                            misses_order.push(trimmed.to_string());
+                            Vec::new()
+                        })
+                        .push(idx);
+                }
+            }
+
+            // 2. Send ALL unique cache misses in ONE single batch request!
+            if !misses_order.is_empty() {
+                translated_count = misses_order.len();
+                let batch_results = tr
+                    .translate_batch(
+                        &misses_order,
+                        Some(&cfg.source_language),
+                        &cfg.target_language,
+                    )
                     .await?;
-                block.translated_text = Some(translated);
-                translate_provider_name = Some(prov);
+
+                for (src, res) in misses_order.iter().zip(batch_results) {
+                    self.cache.put(
+                        src,
+                        &cfg.source_language,
+                        &cfg.target_language,
+                        prov_name,
+                        res.translated_text.clone(),
+                    );
+                    if let Some(indices) = misses_map.get(src) {
+                        for &i in indices {
+                            blocks[i].translated_text = Some(res.translated_text.clone());
+                        }
+                    }
+                }
             }
         }
+        let translate_ms = t_tr.elapsed().as_millis() as u64;
 
         let full_text = blocks
             .iter()
@@ -232,6 +410,14 @@ impl Pipeline {
             frame_width,
             frame_height,
             provider: ocr_provider.to_string(),
+            latency: LatencyMetrics {
+                capture_ms,
+                inference_ms: ocr_ms,
+                translate_ms,
+                total_ms: capture_ms + ocr_ms + translate_ms,
+                cache_hits,
+                translated_count,
+            },
             timestamp: chrono::Utc::now(),
         };
 
@@ -252,7 +438,7 @@ impl Pipeline {
         Ok(Some(item))
     }
 
-    /// Record and emit a VisionFrameResult produced directly by a Vision LLM (which already translated it).
+    /// Record and emit a VisionFrameResult produced directly by a Vision LLM.
     pub async fn publish_vlm_result(
         &self,
         result: VisionFrameResult,
@@ -275,4 +461,29 @@ impl Pipeline {
         });
         item
     }
+}
+
+fn resolve_speaker_routing(cfg: &AppConfig, speaker: SpeakerRole) -> (String, String, String) {
+    match speaker {
+        SpeakerRole::Person1 => (
+            cfg.conversation.person1_name.clone(),
+            cfg.conversation.person1_language.clone(),
+            cfg.conversation.person2_language.clone(),
+        ),
+        SpeakerRole::Person2 => (
+            cfg.conversation.person2_name.clone(),
+            cfg.conversation.person2_language.clone(),
+            cfg.conversation.person1_language.clone(),
+        ),
+        SpeakerRole::Unknown => (
+            "Audio".to_string(),
+            cfg.source_language.clone(),
+            cfg.target_language.clone(),
+        ),
+    }
+}
+
+/// Skip pure numbers, timestamps, and punctuation (e.g. "12:45", "100%", "---") to save LLM/API calls.
+pub fn needs_translation(text: &str) -> bool {
+    text.chars().any(|c| c.is_alphabetic())
 }

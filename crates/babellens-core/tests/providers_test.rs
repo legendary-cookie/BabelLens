@@ -188,3 +188,125 @@ async fn stt_and_translate_custom_headers_work() {
     .unwrap();
     assert_eq!(tr.name(), "custom-tr");
 }
+
+#[tokio::test]
+async fn ocr_blocks_are_batch_translated_in_one_request() {
+    let server = MockServer::start().await;
+
+    // Must be called ONLY ONCE for 6 OCR blocks (2 skipped numeric, 1 duplicate, 3 unique strings)
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "content": "[\"Start Game\", \"Options\", \"Exit\"]"
+                }
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cfg = AppConfig::default();
+    cfg.target_language = "en".into();
+    cfg.translate.backend = TranslateBackendKind::CustomOpenAiCompat;
+    cfg.translate.custom = CustomEndpointConfig {
+        base_url: format!("{}/v1", server.uri()),
+        model: "qwen3-1.7b".into(),
+        ..Default::default()
+    };
+
+    let pipeline = Pipeline::new(cfg);
+    let make_block = |text: &str| babellens_core::OcrTextBlock {
+        text: text.to_string(),
+        translated_text: None,
+        bounds: babellens_core::NormalizedRect {
+            x: 0.1,
+            y: 0.1,
+            width: 0.2,
+            height: 0.05,
+        },
+        confidence: None,
+    };
+
+    let blocks = vec![
+        make_block("ゲーム開始"),
+        make_block("12:45"),       // numeric -> skipped
+        make_block("オプション"),
+        make_block("ゲーム開始"),  // duplicate -> deduplicated
+        make_block("99%"),         // numeric -> skipped
+        make_block("終了"),
+    ];
+
+    let item = pipeline
+        .process_ocr_blocks(blocks, 1920, 1080, "windows-ocr", None, 18, 30)
+        .await
+        .expect("batch OCR should succeed")
+        .expect("should emit vision item");
+
+    match item {
+        FeedItem::Vision { result, .. } => {
+            assert_eq!(result.blocks[0].translated_text.as_deref(), Some("Start Game"));
+            assert_eq!(result.blocks[1].translated_text.as_deref(), Some("12:45"));
+            assert_eq!(result.blocks[2].translated_text.as_deref(), Some("Options"));
+            assert_eq!(result.blocks[3].translated_text.as_deref(), Some("Start Game"));
+            assert_eq!(result.blocks[5].translated_text.as_deref(), Some("Exit"));
+            assert_eq!(result.latency.translated_count, 3);
+            assert_eq!(result.latency.cache_hits, 2);
+            assert_eq!(result.latency.capture_ms, 18);
+            assert_eq!(result.latency.inference_ms, 30);
+        }
+        other => panic!("unexpected item: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn conversation_mode_identifies_person1_and_person2() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": { "content": "こんにちは" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let mut cfg = AppConfig::default();
+    cfg.translate.backend = TranslateBackendKind::CustomOpenAiCompat;
+    cfg.translate.custom = CustomEndpointConfig {
+        base_url: format!("{}/v1", server.uri()),
+        model: "qwen3-1.7b".into(),
+        ..Default::default()
+    };
+    cfg.conversation.person1_name = "Alice (You)".into();
+    cfg.conversation.person1_language = "en".into();
+    cfg.conversation.person2_name = "Kenji".into();
+    cfg.conversation.person2_language = "ja".into();
+
+    let pipeline = Pipeline::new(cfg);
+
+    let p1 = pipeline
+        .process_conversation_text(babellens_core::SpeakerRole::Person1, "Hello")
+        .await
+        .unwrap()
+        .unwrap();
+
+    match p1 {
+        FeedItem::Speech {
+            speaker,
+            speaker_label,
+            target_language,
+            translation,
+            ..
+        } => {
+            assert_eq!(speaker, babellens_core::SpeakerRole::Person1);
+            assert_eq!(speaker_label, "Alice (You)");
+            assert_eq!(target_language, "ja");
+            assert_eq!(translation.as_deref(), Some("こんにちは"));
+        }
+        other => panic!("expected speech item, got {other:?}"),
+    }
+}

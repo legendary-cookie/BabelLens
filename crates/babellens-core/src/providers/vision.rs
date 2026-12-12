@@ -271,6 +271,7 @@ fn parse_vlm_output(
             frame_width,
             frame_height,
             provider: provider.to_string(),
+            latency: Default::default(),
             timestamp: Utc::now(),
         };
     }
@@ -304,6 +305,7 @@ fn parse_vlm_output(
         frame_width,
         frame_height,
         provider: provider.to_string(),
+        latency: Default::default(),
         timestamp: Utc::now(),
     }
 }

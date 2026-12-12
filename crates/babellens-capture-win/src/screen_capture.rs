@@ -18,25 +18,54 @@ pub struct CapturedFrame {
 }
 
 impl CapturedFrame {
-    /// Encode BGRA8 frame as a PNG buffer (used for Vision LLMs or snip previews).
+    /// Encode BGRA8 frame as a fast PNG buffer (full resolution).
     pub fn encode_png(&self) -> Result<Vec<u8>> {
-        let mut rgba = Vec::with_capacity(self.bgra.len());
-        for px in self.bgra.chunks_exact(4) {
-            rgba.push(px[2]); // R
-            rgba.push(px[1]); // G
-            rgba.push(px[0]); // B
-            rgba.push(255);   // A
-        }
+        self.encode_png_max_width(u32::MAX)
+    }
+
+    /// Encode BGRA8 frame as a fast RGB PNG, downscaling proportionally if `width > max_width`.
+    /// For Vision LLMs (e.g. `max_width = 1280`), this cuts payload size by ~75% and speeds up encoding >2x.
+    pub fn encode_png_max_width(&self, max_width: u32) -> Result<Vec<u8>> {
+        let (out_w, out_h, rgb) = if self.width > max_width && max_width > 0 {
+            let scale = max_width as f64 / self.width as f64;
+            let dst_w = max_width;
+            let dst_h = ((self.height as f64 * scale).round() as u32).max(1);
+            let mut buf = Vec::with_capacity((dst_w * dst_h * 3) as usize);
+            let src_w = self.width as usize;
+            let src_h = self.height as usize;
+            for y in 0..dst_h as usize {
+                let sy = ((y * src_h) / dst_h as usize).min(src_h - 1);
+                let row_off = sy * src_w * 4;
+                for x in 0..dst_w as usize {
+                    let sx = ((x * src_w) / dst_w as usize).min(src_w - 1);
+                    let p = row_off + sx * 4;
+                    buf.push(self.bgra[p + 2]); // R
+                    buf.push(self.bgra[p + 1]); // G
+                    buf.push(self.bgra[p]);     // B
+                }
+            }
+            (dst_w, dst_h, buf)
+        } else {
+            let mut buf = Vec::with_capacity((self.width * self.height * 3) as usize);
+            for px in self.bgra.chunks_exact(4) {
+                buf.push(px[2]);
+                buf.push(px[1]);
+                buf.push(px[0]);
+            }
+            (self.width, self.height, buf)
+        };
+
         let mut out = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
-            encoder.set_color(png::ColorType::Rgba);
+            let mut encoder = png::Encoder::new(&mut out, out_w, out_h);
+            encoder.set_color(png::ColorType::Rgb);
             encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
             let mut writer = encoder
                 .write_header()
                 .map_err(|e| BabelError::Capture(format!("PNG header error: {e}")))?;
             writer
-                .write_image_data(&rgba)
+                .write_image_data(&rgb)
                 .map_err(|e| BabelError::Capture(format!("PNG write error: {e}")))?;
         }
         Ok(out)

@@ -12,6 +12,17 @@ export interface NormalizedRect {
   height: number;
 }
 
+export type SpeakerRole = "person1" | "person2" | "unknown";
+
+export interface LatencyMetrics {
+  capture_ms: number;
+  inference_ms: number;
+  translate_ms: number;
+  total_ms: number;
+  cache_hits: number;
+  translated_count: number;
+}
+
 export type AudioSourceTarget =
   | { kind: "process_loopback"; pid: number; process_name: string }
   | { kind: "system_loopback" }
@@ -118,6 +129,14 @@ export interface AppConfig {
     visual_target: VisualTarget | null;
     sync_audio_and_vision_target: boolean;
   };
+  conversation: {
+    person1_name: string;
+    person1_language: string;
+    person2_name: string;
+    person2_language: string;
+    dual_channel_windows: boolean;
+    active_speaker: SpeakerRole;
+  };
   overlay: {
     enabled: boolean;
     mode: OverlayMode;
@@ -150,6 +169,7 @@ export interface VisionFrameResult {
   frame_width: number;
   frame_height: number;
   provider: string;
+  latency: LatencyMetrics;
   timestamp: string;
 }
 
@@ -157,12 +177,15 @@ export type FeedItem =
   | {
       modality: "speech";
       id: string;
+      speaker: SpeakerRole;
+      speaker_label: string;
       transcript: string;
       translation: string | null;
       source_language: string | null;
       target_language: string;
       stt_provider: string;
       translate_provider: string | null;
+      latency: LatencyMetrics;
       timestamp: string;
     }
   | {
@@ -185,6 +208,7 @@ export type PipelineEvent =
       type: "status_changed";
       audio_running: boolean;
       vision_running: boolean;
+      conversation_running: boolean;
       message: string;
     }
   | { type: "warning"; message: string }
@@ -216,6 +240,7 @@ export interface DownloadProgress {
 export interface RuntimeStatus {
   audio_running: boolean;
   vision_running: boolean;
+  conversation_running: boolean;
   platform: string;
   local_sherpa_compiled: boolean;
 }

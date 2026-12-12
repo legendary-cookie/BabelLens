@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use babellens_core::{BabelError, NormalizedRect, OcrTextBlock, Result};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -7,7 +10,44 @@ use windows::core::HSTRING;
 
 use crate::screen_capture::CapturedFrame;
 
-/// Run built-in Windows.Media.Ocr on a captured BGRA8 frame, returning normalized bounding boxes.
+static OCR_CACHE: OnceLock<Mutex<HashMap<String, OcrEngine>>> = OnceLock::new();
+
+fn get_or_create_engine(language_tag: Option<&str>) -> Result<OcrEngine> {
+    let key = language_tag
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .unwrap_or("auto")
+        .to_string();
+
+    let map_mutex = OCR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map_mutex.lock()
+        && let Some(engine) = guard.get(&key)
+    {
+        return Ok(engine.clone());
+    }
+
+    let engine = if key == "auto" {
+        OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
+            BabelError::Capture(format!("Windows OCR engine unavailable: {e}"))
+        })?
+    } else {
+        let lang = Language::CreateLanguage(&HSTRING::from(&key))
+            .map_err(|e| BabelError::Capture(format!("invalid OCR language '{key}': {e}")))?;
+        OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| {
+            BabelError::Capture(format!(
+                "Windows OCR language '{key}' is not installed on this PC: {e}"
+            ))
+        })?
+    };
+
+    if let Ok(mut guard) = map_mutex.lock() {
+        guard.insert(key, engine.clone());
+    }
+    Ok(engine)
+}
+
+/// Run built-in Windows.Media.Ocr on a captured BGRA8 frame using a cached warm OcrEngine,
+/// returning normalized bounding boxes.
 pub fn recognize_frame(
     frame: &CapturedFrame,
     language_tag: Option<&str>,
@@ -16,20 +56,7 @@ pub fn recognize_frame(
         return Ok(Vec::new());
     }
 
-    let engine = match language_tag {
-        Some(tag) if !tag.trim().is_empty() && tag != "auto" => {
-            let lang = Language::CreateLanguage(&HSTRING::from(tag))
-                .map_err(|e| BabelError::Capture(format!("invalid OCR language '{tag}': {e}")))?;
-            OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| {
-                BabelError::Capture(format!(
-                    "Windows OCR language '{tag}' is not installed on this PC: {e}"
-                ))
-            })?
-        }
-        _ => OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-            BabelError::Capture(format!("Windows OCR engine unavailable: {e}"))
-        })?,
-    };
+    let engine = get_or_create_engine(language_tag)?;
 
     let ibuf = CryptographicBuffer::CreateFromByteArray(&frame.bgra)
         .map_err(|e| BabelError::Capture(format!("CreateFromByteArray failed: {e}")))?;

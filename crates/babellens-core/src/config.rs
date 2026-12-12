@@ -5,7 +5,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{BabelError, Result};
-use crate::types::{AudioSourceTarget, VisualTarget};
+use crate::types::{AudioSourceTarget, SpeakerRole, VisualTarget};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +16,7 @@ pub struct AppConfig {
     pub translate: TranslateConfig,
     pub vision: VisionConfig,
     pub isolation: IsolationConfig,
+    pub conversation: ConversationConfig,
     pub overlay: OverlayConfig,
     pub hotkeys: HotkeyConfig,
     pub models_dir: Option<PathBuf>,
@@ -30,6 +31,7 @@ impl Default for AppConfig {
             translate: TranslateConfig::default(),
             vision: VisionConfig::default(),
             isolation: IsolationConfig::default(),
+            conversation: ConversationConfig::default(),
             overlay: OverlayConfig::default(),
             hotkeys: HotkeyConfig::default(),
             models_dir: None,
@@ -225,6 +227,32 @@ impl Default for IsolationConfig {
             audio_target: AudioSourceTarget::SystemLoopback,
             visual_target: None,
             sync_audio_and_vision_target: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConversationConfig {
+    pub person1_name: String,
+    pub person1_language: String,
+    pub person2_name: String,
+    pub person2_language: String,
+    /// When true, Windows captures Mic (Person 1) AND Isolated App/System Audio (Person 2) simultaneously.
+    pub dual_channel_windows: bool,
+    /// Active speaker for single-mic / face-to-face mode.
+    pub active_speaker: SpeakerRole,
+}
+
+impl Default for ConversationConfig {
+    fn default() -> Self {
+        Self {
+            person1_name: "Person 1 (You)".to_string(),
+            person1_language: "en".to_string(),
+            person2_name: "Person 2".to_string(),
+            person2_language: "ja".to_string(),
+            dual_channel_windows: true,
+            active_speaker: SpeakerRole::Person1,
         }
     }
 }
