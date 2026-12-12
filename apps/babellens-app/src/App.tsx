@@ -42,19 +42,60 @@ type MainView = "dialogue" | "lens" | "preferences";
 type PrefSection = "speech" | "translate" | "vision" | "models" | "overlay";
 
 const LANGUAGES = [
-  { code: "auto", label: "Auto" },
+  { code: "auto", label: "Auto Detect" },
   { code: "en", label: "English" },
-  { code: "zh", label: "Chinese" },
-  { code: "ja", label: "Japanese" },
-  { code: "ko", label: "Korean" },
-  { code: "es", label: "Spanish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "ru", label: "Russian" },
-  { code: "ar", label: "Arabic" },
-  { code: "pt", label: "Portuguese" },
-  { code: "vi", label: "Vietnamese" },
-  { code: "th", label: "Thai" },
+  { code: "zh", label: "Chinese (Mandarin · 中文)" },
+  { code: "yue", label: "Cantonese (粵語)" },
+  { code: "ja", label: "Japanese (日本語)" },
+  { code: "ko", label: "Korean (한국어)" },
+  { code: "es", label: "Spanish (Español)" },
+  { code: "fr", label: "French (Français)" },
+  { code: "de", label: "German (Deutsch)" },
+  { code: "it", label: "Italian (Italiano)" },
+  { code: "pt", label: "Portuguese (Português)" },
+  { code: "ru", label: "Russian (Русский)" },
+  { code: "ar", label: "Arabic (العربية)" },
+  { code: "hi", label: "Hindi (हिन्दी)" },
+  { code: "bn", label: "Bengali (বাংলা)" },
+  { code: "ur", label: "Urdu (اردو)" },
+  { code: "id", label: "Indonesian (Bahasa Indonesia)" },
+  { code: "ms", label: "Malay (Bahasa Melayu)" },
+  { code: "vi", label: "Vietnamese (Tiếng Việt)" },
+  { code: "th", label: "Thai (ไทย)" },
+  { code: "tl", label: "Filipino / Tagalog" },
+  { code: "tr", label: "Turkish (Türkçe)" },
+  { code: "nl", label: "Dutch (Nederlands)" },
+  { code: "pl", label: "Polish (Polski)" },
+  { code: "uk", label: "Ukrainian (Українська)" },
+  { code: "cs", label: "Czech (Čeština)" },
+  { code: "sk", label: "Slovak (Slovenčina)" },
+  { code: "hu", label: "Hungarian (Magyar)" },
+  { code: "ro", label: "Romanian (Română)" },
+  { code: "bg", label: "Bulgarian (Български)" },
+  { code: "el", label: "Greek (Ελληνικά)" },
+  { code: "sv", label: "Swedish (Svenska)" },
+  { code: "no", label: "Norwegian (Norsk)" },
+  { code: "da", label: "Danish (Dansk)" },
+  { code: "fi", label: "Finnish (Suomi)" },
+  { code: "he", label: "Hebrew (עברית)" },
+  { code: "fa", label: "Persian (فارسی)" },
+  { code: "sw", label: "Swahili (Kiswahili)" },
+  { code: "ta", label: "Tamil (தமிழ்)" },
+  { code: "te", label: "Telugu (తెలుగు)" },
+  { code: "mr", label: "Marathi (मराठी)" },
+  { code: "gu", label: "Gujarati (ગુજરાતી)" },
+  { code: "kn", label: "Kannada (ಕನ್ನಡ)" },
+  { code: "ml", label: "Malayalam (മലയാളം)" },
+  { code: "pa", label: "Punjabi (ਪੰਜਾਬੀ)" },
+  { code: "my", label: "Burmese (မြန်မာ)" },
+  { code: "km", label: "Khmer (ខ្មែរ)" },
+  { code: "lo", label: "Lao (ລາວ)" },
+  { code: "ne", label: "Nepali (नेपाली)" },
+  { code: "si", label: "Sinhala (සිංහල)" },
+  { code: "sr", label: "Serbian (Српски)" },
+  { code: "hr", label: "Croatian (Hrvatski)" },
+  { code: "ca", label: "Catalan (Català)" },
+  { code: "af", label: "Afrikaans" },
 ];
 
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -672,24 +713,43 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-4">
-                <label className="flex items-center gap-2 text-xs text-[#8B8B90] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={cfg.conversation.dual_channel_windows}
-                    onChange={(e) =>
+              <div className="flex items-center gap-3">
+                {/* Clear Call (Mic + App) vs In-Person (Single Mic) Mode Switcher */}
+                <div
+                  className="flex items-center bg-[#141417] rounded-lg p-0.5 text-[11px]"
+                  title="Call mode captures your Mic (Person 1) and Isolated App Audio (Person 2) simultaneously. In-Person mode uses one Mic and lets you tap who is speaking."
+                >
+                  <button
+                    onClick={() =>
                       updateConfig({
                         ...cfg,
-                        conversation: {
-                          ...cfg.conversation,
-                          dual_channel_windows: e.target.checked,
-                        },
+                        conversation: { ...cfg.conversation, dual_channel_windows: true },
                       })
                     }
-                    className="accent-[#D95D39]"
-                  />
-                  Dual-Channel
-                </label>
+                    className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                      cfg.conversation.dual_channel_windows
+                        ? "bg-[#222228] text-[#F4F3F0]"
+                        : "text-[#6E6E75] hover:text-[#B4B4BA]"
+                    }`}
+                  >
+                    Call (Mic + App)
+                  </button>
+                  <button
+                    onClick={() =>
+                      updateConfig({
+                        ...cfg,
+                        conversation: { ...cfg.conversation, dual_channel_windows: false },
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                      !cfg.conversation.dual_channel_windows
+                        ? "bg-[#222228] text-[#F4F3F0]"
+                        : "text-[#6E6E75] hover:text-[#B4B4BA]"
+                    }`}
+                  >
+                    In-Person (1 Mic)
+                  </button>
+                </div>
 
                 {speechFeed.length > 0 && (
                   <button
@@ -715,6 +775,58 @@ export default function App() {
                 </button>
               </div>
             </header>
+
+            {/* Clear Mode Context Strip — shows immediately what changes between Call vs In-Person */}
+            <div className="px-8 py-2 border-b border-white/[0.04] bg-[#0D0D0F] flex items-center justify-between text-[11px] text-[#8B8B90]">
+              {cfg.conversation.dual_channel_windows ? (
+                <span>
+                  <strong className="text-[#E4E3DF] font-medium">Call mode:</strong> Mic →{" "}
+                  {cfg.conversation.person1_name} · Isolated App ({activeTargetLabel}) →{" "}
+                  {cfg.conversation.person2_name}
+                </span>
+              ) : (
+                <div className="flex items-center justify-between w-full">
+                  <span>
+                    <strong className="text-[#E4E3DF] font-medium">In-Person mode:</strong> Shared
+                    microphone — tap who is speaking now:
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => {
+                        setConvSpeaker("person1");
+                        updateConfig({
+                          ...cfg,
+                          conversation: { ...cfg.conversation, active_speaker: "person1" },
+                        });
+                      }}
+                      className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer transition ${
+                        cfg.conversation.active_speaker === "person1"
+                          ? "bg-[#D95D39] text-white"
+                          : "bg-[#18181C] text-[#8B8B90] hover:text-[#F4F3F0]"
+                      }`}
+                    >
+                      {cfg.conversation.person1_name}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setConvSpeaker("person2");
+                        updateConfig({
+                          ...cfg,
+                          conversation: { ...cfg.conversation, active_speaker: "person2" },
+                        });
+                      }}
+                      className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer transition ${
+                        cfg.conversation.active_speaker === "person2"
+                          ? "bg-[#D95D39] text-white"
+                          : "bg-[#18181C] text-[#8B8B90] hover:text-[#F4F3F0]"
+                      }`}
+                    >
+                      {cfg.conversation.person2_name}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Thin 2px Live Audio Meter Hairline (only visible while listening) */}
             {status.conversation_running && (

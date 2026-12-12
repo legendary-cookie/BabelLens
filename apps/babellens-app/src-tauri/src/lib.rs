@@ -182,6 +182,7 @@ async fn spawn_windows_audio_stream(
     state: &RuntimeState,
     target: AudioSourceTarget,
     speaker: SpeakerRole,
+    follow_active_speaker: bool,
     max_chunk_ms: u64,
 ) -> Result<(), String> {
     let (tx, mut rx) = mpsc::channel::<Vec<f32>>(64);
@@ -196,7 +197,15 @@ async fn spawn_windows_audio_stream(
     let pipeline_worker = pipeline.clone();
     let stt_worker = tokio::spawn(async move {
         while let Some(chunk) = utt_rx.recv().await {
-            if let Err(e) = pipeline_worker.process_speaker_audio_chunk(&chunk, speaker).await {
+            let effective_speaker = if follow_active_speaker {
+                pipeline_worker.config().await.conversation.active_speaker
+            } else {
+                speaker
+            };
+            if let Err(e) = pipeline_worker
+                .process_speaker_audio_chunk(&chunk, effective_speaker)
+                .await
+            {
                 pipeline_worker.emit(PipelineEvent::Error {
                     message: format!("Audio pipeline error: {e}"),
                 });
@@ -243,6 +252,7 @@ async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
             &state,
             cfg.isolation.audio_target.clone(),
             SpeakerRole::Unknown,
+            false,
             max_chunk_ms,
         )
         .await?;
@@ -274,6 +284,7 @@ async fn start_conversation(state: State<'_, RuntimeState>) -> Result<(), String
                 &state,
                 AudioSourceTarget::Microphone { device_name: None },
                 SpeakerRole::Person1,
+                false,
                 max_chunk_ms,
             )
             .await;
@@ -287,6 +298,7 @@ async fn start_conversation(state: State<'_, RuntimeState>) -> Result<(), String
                 &state,
                 remote_target,
                 SpeakerRole::Person2,
+                false,
                 max_chunk_ms,
             )
             .await;
@@ -313,6 +325,7 @@ async fn start_conversation(state: State<'_, RuntimeState>) -> Result<(), String
                 &state,
                 AudioSourceTarget::Microphone { device_name: None },
                 cfg.conversation.active_speaker,
+                true,
                 max_chunk_ms,
             )
             .await?;

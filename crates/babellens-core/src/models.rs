@@ -59,37 +59,47 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
     vec![
         ModelCatalogEntry {
             id: "qwen3-asr-0.6b".into(),
-            name: "Qwen3-ASR 0.6B (ONNX / sherpa-onnx)".into(),
+            name: "Qwen3-ASR 0.6B (ONNX INT8 · 52 Languages)".into(),
             kind: ModelKind::SttQwen3Asr,
-            description: "Fast 52-language ASR with strong code-switching. Recommended default for Windows & Android.".into(),
-            approx_size_mb: 680,
+            description: "Official sherpa-onnx INT8 Qwen3-ASR 0.6B supporting 52 languages & dialects with strong code-switching.".into(),
+            approx_size_mb: 940,
             mobile_friendly: true,
             files: vec![
                 ModelFileSpec {
                     filename: "conv_frontend.onnx".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-0.6B-int8/resolve/main/conv_frontend.onnx".into(),
+                    url: "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/conv_frontend.onnx".into(),
                     sha256: None,
                 },
                 ModelFileSpec {
                     filename: "encoder.int8.onnx".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-0.6B-int8/resolve/main/encoder.int8.onnx".into(),
+                    url: "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/encoder.int8.onnx".into(),
                     sha256: None,
                 },
                 ModelFileSpec {
                     filename: "decoder.int8.onnx".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-0.6B-int8/resolve/main/decoder.int8.onnx".into(),
+                    url: "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/decoder.int8.onnx".into(),
                     sha256: None,
                 },
                 ModelFileSpec {
-                    filename: "tokenizer.json".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-0.6B-int8/resolve/main/tokenizer/tokenizer.json".into(),
+                    filename: "tokenizer/vocab.json".into(),
+                    url: "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/tokenizer/vocab.json".into(),
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    filename: "tokenizer/merges.txt".into(),
+                    url: "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/tokenizer/merges.txt".into(),
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    filename: "tokenizer/tokenizer_config.json".into(),
+                    url: "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/main/tokenizer/tokenizer_config.json".into(),
                     sha256: None,
                 },
             ],
         },
         ModelCatalogEntry {
             id: "qwen3-asr-1.7b".into(),
-            name: "Qwen3-ASR 1.7B (ONNX / sherpa-onnx)".into(),
+            name: "Qwen3-ASR 1.7B (ONNX INT8 · Max Accuracy)".into(),
             kind: ModelKind::SttQwen3Asr,
             description: "Highest-accuracy 52-language local ASR for noisy audio, accents, and code-switching (Windows desktop).".into(),
             approx_size_mb: 1850,
@@ -97,22 +107,32 @@ pub fn default_model_catalog() -> Vec<ModelCatalogEntry> {
             files: vec![
                 ModelFileSpec {
                     filename: "conv_frontend.onnx".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/conv_frontend.onnx".into(),
+                    url: "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/conv_frontend.onnx".into(),
                     sha256: None,
                 },
                 ModelFileSpec {
                     filename: "encoder.int8.onnx".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/encoder.int8.onnx".into(),
+                    url: "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/encoder.int8.onnx".into(),
                     sha256: None,
                 },
                 ModelFileSpec {
                     filename: "decoder.int8.onnx".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/decoder.int8.onnx".into(),
+                    url: "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/decoder.int8.onnx".into(),
                     sha256: None,
                 },
                 ModelFileSpec {
-                    filename: "tokenizer.json".into(),
-                    url: "https://huggingface.co/csukuangfj/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/tokenizer/tokenizer.json".into(),
+                    filename: "tokenizer/vocab.json".into(),
+                    url: "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/tokenizer/vocab.json".into(),
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    filename: "tokenizer/merges.txt".into(),
+                    url: "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/tokenizer/merges.txt".into(),
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    filename: "tokenizer/tokenizer_config.json".into(),
+                    url: "https://huggingface.co/chinayin/sherpa-onnx-qwen3-asr-1.7B-int8/resolve/main/tokenizer/tokenizer_config.json".into(),
                     sha256: None,
                 },
             ],
@@ -220,7 +240,10 @@ where
     let total_files = entry.files.len();
     for (idx, file_spec) in entry.files.iter().enumerate() {
         let final_path = dest_dir.join(&file_spec.filename);
-        let tmp_path = dest_dir.join(format!("{}.part", file_spec.filename));
+        if let Some(parent) = final_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let tmp_path = final_path.with_extension("part");
 
         let resp = client
             .get(&file_spec.url)

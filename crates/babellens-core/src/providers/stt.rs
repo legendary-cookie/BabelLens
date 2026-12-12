@@ -286,7 +286,7 @@ impl SttProvider for LocalSherpaStt {
                         conv_frontend: Some(dir.join("conv_frontend.onnx").to_string_lossy().into()),
                         encoder: Some(dir.join("encoder.int8.onnx").to_string_lossy().into()),
                         decoder: Some(dir.join("decoder.int8.onnx").to_string_lossy().into()),
-                        tokenizer: Some(dir.to_string_lossy().into()),
+                        tokenizer: Some(dir.join("tokenizer").to_string_lossy().into()),
                         ..Default::default()
                     };
                     let rec = OfflineRecognizer::create(&cfg).ok_or_else(|| {

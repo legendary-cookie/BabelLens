@@ -370,6 +370,15 @@ impl AppConfig {
         if let Some(dir) = &self.models_dir {
             return Ok(dir.clone());
         }
+        // Portable bundle support: if a `models/` directory sits next to the executable, use it immediately!
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_dir) = exe.parent()
+        {
+            let portable = exe_dir.join("models");
+            if portable.is_dir() {
+                return Ok(portable);
+            }
+        }
         Ok(Self::default_data_dir()?.join("models"))
     }
 
