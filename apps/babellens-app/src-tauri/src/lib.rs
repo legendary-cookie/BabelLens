@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
 use babellens_core::audio::EnergySegmenter;
 use babellens_core::config::{AppConfig, TranslateBackendKind, VisionBackendKind};
 use babellens_core::hardware::{HardwareRecommendation, recommend_models};
@@ -14,18 +13,19 @@ use babellens_core::models::{
 };
 #[cfg(windows)]
 use babellens_core::providers::vision::{GeminiVision, OpenAiCompatVision, VisionProvider};
+use babellens_core::AudioChunk;
 #[cfg(windows)]
-use babellens_core::{AudioChunk, AudioSourceTarget};
+use babellens_core::AudioSourceTarget;
 use babellens_core::{
     FeedItem, MonitorInfo, Pipeline, PipelineEvent, PixelRect, ProcessInfo, SpeakerRole,
     VisualTarget, WindowInfo,
 };
-#[cfg(windows)]
+#[cfg(not(windows))]
+use base64::Engine as _;
 use chrono::Utc;
 #[cfg(desktop)]
 use tauri::{Manager, PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, State};
-#[cfg(windows)]
 use tokio::sync::mpsc;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -37,6 +37,8 @@ struct RuntimeState {
     local_server: Arc<Mutex<LocalLlamaServer>>,
     #[cfg(windows)]
     audio_handles: Mutex<Vec<babellens_capture_win::audio_loopback::AudioCaptureHandle>>,
+    #[cfg(not(windows))]
+    mobile_audio_tx: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
     audio_tasks: Mutex<Vec<JoinHandle<()>>>,
     conversation_active: Mutex<bool>,
     vision_task: Mutex<Option<JoinHandle<()>>>,
@@ -247,6 +249,98 @@ async fn spawn_windows_audio_stream(
     Ok(())
 }
 
+#[cfg(not(windows))]
+async fn spawn_mobile_audio_pipeline(
+    state: &RuntimeState,
+    speaker: SpeakerRole,
+    follow_active_speaker: bool,
+    max_chunk_ms: u64,
+) {
+    let (tx, mut rx) = mpsc::channel::<Vec<f32>>(64);
+    *state.mobile_audio_tx.lock().await = Some(tx);
+
+    let pipeline = state.pipeline.clone();
+    let (utt_tx, mut utt_rx) = mpsc::channel::<AudioChunk>(16);
+
+    let pipeline_worker = pipeline.clone();
+    let stt_worker = tokio::spawn(async move {
+        while let Some(chunk) = utt_rx.recv().await {
+            let res = if follow_active_speaker {
+                let live_cfg = pipeline_worker.config().await;
+                if live_cfg.conversation.auto_detect_speaker {
+                    pipeline_worker.process_auto_conversation_chunk(&chunk).await
+                } else {
+                    pipeline_worker
+                        .process_speaker_audio_chunk(&chunk, live_cfg.conversation.active_speaker)
+                        .await
+                }
+            } else {
+                pipeline_worker
+                    .process_speaker_audio_chunk(&chunk, speaker)
+                    .await
+            };
+            if let Err(e) = res {
+                pipeline_worker.emit(PipelineEvent::Error {
+                    message: format!("Audio pipeline error: {e}"),
+                });
+            }
+        }
+    });
+
+    let seg_task = tokio::spawn(async move {
+        let mut segmenter = EnergySegmenter::new(16_000, 0.015, 500, max_chunk_ms);
+        let mut last_meter = Instant::now();
+        while let Some(samples) = rx.recv().await {
+            if last_meter.elapsed() >= Duration::from_millis(85) {
+                let rms = babellens_core::audio::rms_energy(&samples);
+                pipeline.emit(PipelineEvent::AudioLevel { speaker, rms });
+                last_meter = Instant::now();
+            }
+            if let Some(utterance) = segmenter.push(&samples) {
+                let chunk = AudioChunk {
+                    samples: utterance,
+                    sample_rate: 16_000,
+                    timestamp: Utc::now(),
+                };
+                if utt_tx.try_send(chunk).is_err() {
+                    warn!("Mobile STT queue full; dropping utterance to stay real-time");
+                }
+            }
+        }
+    });
+
+    let mut tasks = state.audio_tasks.lock().await;
+    tasks.push(seg_task);
+    tasks.push(stt_worker);
+}
+
+#[tauri::command]
+async fn push_mobile_audio_pcm(
+    state: State<'_, RuntimeState>,
+    pcm_b64: String,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(pcm_b64.as_bytes())
+            .map_err(|e| format!("invalid pcm base64: {e}"))?;
+        let mut samples = Vec::with_capacity(raw.len() / 2);
+        for pair in raw.chunks_exact(2) {
+            let s = i16::from_le_bytes([pair[0], pair[1]]);
+            samples.push(s as f32 / 32768.0);
+        }
+        if let Some(tx) = state.mobile_audio_tx.lock().await.as_ref() {
+            let _ = tx.try_send(samples);
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let _ = (state, pcm_b64);
+        Ok(())
+    }
+}
+
 #[tauri::command]
 async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
     stop_audio_inner(&state).await;
@@ -269,7 +363,11 @@ async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
 
     #[cfg(not(windows))]
     {
-        Err("Audio capture on this platform is handled by the Android plugin".into())
+        let cfg = state.pipeline.config().await;
+        let max_chunk_ms = (cfg.stt.max_chunk_secs.clamp(2.0, 20.0) * 1000.0) as u64;
+        spawn_mobile_audio_pipeline(&state, SpeakerRole::Unknown, false, max_chunk_ms).await;
+        emit_status(&state, "Microphone listening started").await;
+        Ok(())
     }
 }
 
@@ -345,7 +443,13 @@ async fn start_conversation(state: State<'_, RuntimeState>) -> Result<(), String
 
     #[cfg(not(windows))]
     {
-        Err("Conversation capture on Android uses the mobile audio plugin".into())
+        let cfg = state.pipeline.config().await;
+        let max_chunk_ms = (cfg.stt.max_chunk_secs.clamp(2.0, 20.0) * 1000.0) as u64;
+        spawn_mobile_audio_pipeline(&state, cfg.conversation.active_speaker, true, max_chunk_ms)
+            .await;
+        *state.conversation_active.lock().await = true;
+        emit_status(&state, "Conversation listening started").await;
+        Ok(())
     }
 }
 
@@ -364,6 +468,11 @@ async fn stop_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
 }
 
 async fn stop_audio_inner(state: &RuntimeState) {
+    #[cfg(not(windows))]
+    {
+        *state.mobile_audio_tx.lock().await = None;
+    }
+
     // 1. Abort async consumer tasks first so channels close immediately (prevents capture thread deadlock).
     let tasks: Vec<JoinHandle<()>> = {
         let mut guard = state.audio_tasks.lock().await;
@@ -900,6 +1009,8 @@ pub fn run() {
         local_server: local_server.clone(),
         #[cfg(windows)]
         audio_handles: Mutex::new(Vec::new()),
+        #[cfg(not(windows))]
+        mobile_audio_tx: Mutex::new(None),
         audio_tasks: Mutex::new(Vec::new()),
         conversation_active: Mutex::new(false),
         vision_task: Mutex::new(None),
@@ -1023,6 +1134,7 @@ pub fn run() {
             send_conversation_text,
             start_audio,
             stop_audio,
+            push_mobile_audio_pcm,
             start_conversation,
             stop_conversation,
             capture_once,

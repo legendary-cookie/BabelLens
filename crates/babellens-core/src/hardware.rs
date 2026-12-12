@@ -116,7 +116,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
                 "hy-mt1.5-1.8b-q4_k_m".to_string(),
             ],
             3_780,
-            "32 GB+ class system detected: Qwen3-ASR 1.7B + PaddleOCR v5 + HY-MT1.5 1.8B deliver peak offline accuracy while keeping generous RAM headroom for other apps.".to_string(),
+            "32 GB+ device detected: Qwen3-ASR 1.7B + PaddleOCR v5 + HY-MT1.5 1.8B deliver peak offline accuracy while keeping generous RAM headroom for other apps.".to_string(),
         )
     } else if !is_mobile
         && specs.total_ram_mb >= 12_000
@@ -134,7 +134,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
                 "hy-mt1.5-1.8b-q4_k_m".to_string(),
             ],
             2_780,
-            "Balanced for multitasking: fast Qwen3-ASR 0.6B + PaddleOCR v5 + dedicated HY-MT1.5 1.8B translator with ample RAM left for browsers, games, and calls.".to_string(),
+            "Balanced for this device: fast Qwen3-ASR 0.6B + PaddleOCR v5 + dedicated HY-MT1.5 1.8B translator with ample RAM left for browsers, games, and calls.".to_string(),
         )
     } else {
         (
@@ -142,7 +142,7 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
             "Lightest Offline".to_string(),
             lightest_model_ids.clone(),
             1_930,
-            "Optimized for maximum headroom: lightest end-to-end offline stack (Qwen3-ASR 0.6B + PaddleOCR v5 + Qwen3 0.6B) so other apps stay fast and responsive.".to_string(),
+            "Optimized for this device's headroom: lightest end-to-end offline stack (Qwen3-ASR 0.6B + PaddleOCR v5 + Qwen3 0.6B) so other apps stay fast and responsive.".to_string(),
         )
     };
 

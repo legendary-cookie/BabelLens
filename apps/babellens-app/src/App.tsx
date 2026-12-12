@@ -41,6 +41,23 @@ import type {
 type MainView = "listen" | "conversation" | "lens" | "preferences";
 type PrefSection = "speech" | "translate" | "vision" | "models" | "overlay";
 
+declare global {
+  interface Window {
+    BabelAndroid?: {
+      hasAudioPermission?: () => boolean;
+      requestAudioPermission?: () => void;
+      startMicCapture?: (mode: string) => string;
+      stopMicCapture?: () => void;
+      hasOverlayPermission?: () => boolean;
+      requestOverlayPermission?: () => void;
+      showOverlaySubtitle?: (text: string) => void;
+      hideOverlay?: () => void;
+    };
+    __BABEL_ANDROID_PCM__?: (b64: string) => void;
+    __BABEL_ANDROID_MIC_STATE__?: (state: string, mode: string) => void;
+  }
+}
+
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const PREVIEW_CONFIG: AppConfig = {
@@ -281,10 +298,26 @@ export default function App() {
       else if (e.payload === "toggle_overlay") handleToggleOverlay();
     });
 
+    window.__BABEL_ANDROID_PCM__ = (b64: string) => {
+      invoke("push_mobile_audio_pcm", { pcmB64: b64 }).catch(() => {});
+    };
+    window.__BABEL_ANDROID_MIC_STATE__ = (micState: string, mode: string) => {
+      if (micState === "started") {
+        const cmd = mode === "conversation" ? "start_conversation" : "start_audio";
+        invoke(cmd).catch((e) => notify("err", String(e)));
+      } else if (micState === "denied") {
+        notify("err", "Microphone permission denied. Allow mic access in Android Settings.");
+      } else {
+        notify("err", "Could not initialize Android microphone.");
+      }
+    };
+
     return () => {
       unlistenPipe.then((f) => f());
       unlistenDl.then((f) => f());
       unlistenHotkeys.then((f) => f());
+      delete window.__BABEL_ANDROID_PCM__;
+      delete window.__BABEL_ANDROID_MIC_STATE__;
     };
   }, [handleCaptureOnce, handleToggleOverlay, notify, refreshModels, refreshTargets]);
 
@@ -364,8 +397,21 @@ export default function App() {
   const toggleConversation = async () => {
     if (!IS_TAURI) return;
     try {
-      if (status.conversation_running) await invoke("stop_conversation");
-      else await invoke("start_conversation");
+      if (status.conversation_running) {
+        window.BabelAndroid?.stopMicCapture?.();
+        await invoke("stop_conversation");
+      } else if (status.platform === "android" && window.BabelAndroid?.startMicCapture) {
+        const res = window.BabelAndroid.startMicCapture("conversation");
+        if (res === "permission_requested") {
+          notify("info", "Please allow Microphone permission on your device…");
+        } else if (res === "started") {
+          await invoke("start_conversation");
+        } else {
+          notify("err", "Could not start Android microphone.");
+        }
+      } else {
+        await invoke("start_conversation");
+      }
     } catch (e) {
       notify("err", String(e));
     }
@@ -374,8 +420,21 @@ export default function App() {
   const toggleListen = async () => {
     if (!IS_TAURI) return;
     try {
-      if (status.audio_running && !status.conversation_running) await invoke("stop_audio");
-      else await invoke("start_audio");
+      if (status.audio_running && !status.conversation_running) {
+        window.BabelAndroid?.stopMicCapture?.();
+        await invoke("stop_audio");
+      } else if (status.platform === "android" && window.BabelAndroid?.startMicCapture) {
+        const res = window.BabelAndroid.startMicCapture("listen");
+        if (res === "permission_requested") {
+          notify("info", "Please allow Microphone permission on your device…");
+        } else if (res === "started") {
+          await invoke("start_audio");
+        } else {
+          notify("err", "Could not start Android microphone.");
+        }
+      } else {
+        await invoke("start_audio");
+      }
     } catch (e) {
       notify("err", String(e));
     }
@@ -586,6 +645,7 @@ export default function App() {
   }
 
   const isListenActive = status.audio_running && !status.conversation_running;
+  const isAndroid = status.platform === "android";
 
   return (
     <div className="flex flex-col md:flex-row h-[100dvh] bg-[#0A0A0B] text-[#F4F3F0] overflow-hidden select-none">
@@ -698,64 +758,74 @@ export default function App() {
         {view === "listen" && (
           <div className="flex-1 flex flex-col min-h-0">
             <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 {/* Single Audio Source Selector */}
-                <select
-                  aria-label="Audio input source"
-                  value={
-                    cfg.isolation.audio_target.kind === "process_loopback"
-                      ? `pid:${cfg.isolation.audio_target.pid}`
-                      : cfg.isolation.audio_target.kind
-                  }
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    let audio_target = cfg.isolation.audio_target;
-                    if (v === "microphone") audio_target = { kind: "microphone", device_name: null };
-                    else if (v === "system_loopback") audio_target = { kind: "system_loopback" };
-                    else if (v.startsWith("pid:")) {
-                      const pid = Number(v.slice(4));
-                      const proc = processes.find((p) => p.pid === pid);
-                      audio_target = {
-                        kind: "process_loopback",
-                        pid,
-                        process_name: proc?.name ?? `pid-${pid}`,
-                      };
-                    }
-                    updateConfig({ ...cfg, isolation: { ...cfg.isolation, audio_target } });
-                  }}
-                  className="bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs text-[#E4E3DF] focus:outline-none max-w-[190px]"
-                >
-                  <option value="microphone">Microphone</option>
-                  <option value="system_loopback">All System Audio</option>
-                  <optgroup label="Isolated App (.exe)">
-                    {processes.map((p) => (
-                      <option key={p.pid} value={`pid:${p.pid}`}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
+                {!isAndroid ? (
+                  <>
+                    <select
+                      aria-label="Audio input source"
+                      value={
+                        cfg.isolation.audio_target.kind === "process_loopback"
+                          ? `pid:${cfg.isolation.audio_target.pid}`
+                          : cfg.isolation.audio_target.kind
+                      }
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        let audio_target = cfg.isolation.audio_target;
+                        if (v === "microphone") audio_target = { kind: "microphone", device_name: null };
+                        else if (v === "system_loopback") audio_target = { kind: "system_loopback" };
+                        else if (v.startsWith("pid:")) {
+                          const pid = Number(v.slice(4));
+                          const proc = processes.find((p) => p.pid === pid);
+                          audio_target = {
+                            kind: "process_loopback",
+                            pid,
+                            process_name: proc?.name ?? `pid-${pid}`,
+                          };
+                        }
+                        updateConfig({ ...cfg, isolation: { ...cfg.isolation, audio_target } });
+                      }}
+                      className="bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs text-[#E4E3DF] focus:outline-none max-w-[180px]"
+                    >
+                      <option value="microphone">Microphone</option>
+                      <option value="system_loopback">All System Audio</option>
+                      <optgroup label="Isolated App (.exe)">
+                        {processes.map((p) => (
+                          <option key={p.pid} value={`pid:${p.pid}`}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
 
-                <button
-                  onClick={refreshTargets}
-                  className="p-1.5 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
-                  title="Refresh audio apps"
-                >
-                  <ArrowClockwise size={13} />
-                </button>
+                    <button
+                      onClick={refreshTargets}
+                      className="p-1.5 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
+                      title="Refresh audio apps"
+                    >
+                      <ArrowClockwise size={13} />
+                    </button>
 
-                <span className="h-4 w-px bg-white/10 mx-1" />
+                    <span className="hidden sm:inline-block h-4 w-px bg-white/10 mx-1" />
+                  </>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-[#141417] text-xs text-[#B4B4BA]">
+                    Microphone
+                  </span>
+                )}
 
-                <LanguagePicker
-                  value={cfg.source_language}
-                  onChange={(code) => updateConfig({ ...cfg, source_language: code })}
-                  allowAuto
-                />
-                <span className="text-[#5C5C62] text-xs">→</span>
-                <LanguagePicker
-                  value={cfg.target_language}
-                  onChange={(code) => updateConfig({ ...cfg, target_language: code })}
-                />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <LanguagePicker
+                    value={cfg.source_language}
+                    onChange={(code) => updateConfig({ ...cfg, source_language: code })}
+                    allowAuto
+                  />
+                  <span className="text-[#5C5C62] text-xs">→</span>
+                  <LanguagePicker
+                    value={cfg.target_language}
+                    onChange={(code) => updateConfig({ ...cfg, target_language: code })}
+                  />
+                </div>
               </div>
 
               <div className="flex items-center gap-3">
@@ -852,7 +922,7 @@ export default function App() {
         {view === "conversation" && (
           <div className="flex-1 flex flex-col min-h-0">
             <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <LanguagePicker
                   labelPrefix="Person 1"
                   value={cfg.conversation.person1_language}
@@ -1129,7 +1199,7 @@ export default function App() {
         {view === "lens" && (
           <div className="flex-1 flex flex-col min-h-0">
             <header className="min-h-14 shrink-0 px-4 md:px-8 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <LanguagePicker
                   value={cfg.source_language}
                   onChange={(code) => updateConfig({ ...cfg, source_language: code })}
@@ -1316,20 +1386,20 @@ export default function App() {
         {/* ============================= 4. PREFERENCES ============================= */}
         {view === "preferences" && (
           <div className="flex-1 flex flex-col min-h-0">
-            <header className="h-12 md:h-14 shrink-0 px-4 md:px-8 border-b border-white/[0.06] flex items-center gap-5 md:gap-6 overflow-x-auto whitespace-nowrap">
+            <header className="h-12 md:h-14 shrink-0 px-3 md:px-8 border-b border-white/[0.06] flex items-center gap-4 md:gap-6 overflow-x-auto whitespace-nowrap">
               {(
                 [
-                  { id: "speech", label: "Speech" },
-                  { id: "translate", label: "Translation" },
+                  { id: "speech", label: "Transcript" },
+                  { id: "translate", label: "Translate" },
                   { id: "vision", label: "Vision" },
-                  { id: "models", label: "Local Models" },
-                  { id: "overlay", label: "Overlay & Keys" },
+                  { id: "models", label: "Models" },
+                  { id: "overlay", label: "Overlay" },
                 ] as const
               ).map(({ id, label }) => (
                 <button
                   key={id}
                   onClick={() => setPrefSection(id)}
-                  className={`h-full text-[13px] font-medium border-b-2 transition cursor-pointer ${
+                  className={`h-full text-xs md:text-[13px] font-medium border-b-2 transition cursor-pointer ${
                     prefSection === id
                       ? "border-[#D95D39] text-[#F4F3F0]"
                       : "border-transparent text-[#6E6E75] hover:text-[#B4B4BA]"
@@ -1340,13 +1410,13 @@ export default function App() {
               ))}
             </header>
 
-            <div className="flex-1 overflow-y-auto px-8 py-8">
+            <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 md:py-8">
               <div className="max-w-2xl divide-y divide-white/[0.06]">
                 {prefSection === "speech" && (
                   <>
-                    <div className="pb-6 flex items-center justify-between gap-6">
+                    <div className="pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Speech Engine</div>
+                        <div className="text-sm font-medium text-[#F4F3F0]">Transcript Model</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           Local Qwen3-ASR (offline) or cloud/custom transcription endpoint
                         </div>
@@ -1611,18 +1681,40 @@ export default function App() {
                     </div>
 
                     {cfg.translate.backend === "local_llama_server" && (
-                      <div className="py-6">
-                        <label className="text-xs text-[#8B8B90]">Local Server URL</label>
-                        <input
-                          value={cfg.translate.local_server_url}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              translate: { ...cfg.translate, local_server_url: e.target.value },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num focus:outline-none"
-                        />
+                      <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Local GGUF Model</label>
+                          <select
+                            value={cfg.translate.local_model_id}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: { ...cfg.translate, local_model_id: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
+                          >
+                            <option value="qwen3-0.6b-q4_k_m">Qwen3 0.6B (Lightest · 380 MB)</option>
+                            <option value="gemma-3-1b-q4_k_m">Gemma 3 1B (Fast · 806 MB)</option>
+                            <option value="hy-mt1.5-1.8b-q4_k_m">HY-MT1.5 1.8B (Dedicated · 1.1 GB)</option>
+                            <option value="hy-mt1.5-1.8b-q8_0">HY-MT1.5 1.8B Q8_0 (High Precision · 1.95 GB)</option>
+                            <option value="qwen3-1.7b-q4_k_m">Qwen3 1.7B (General · 1.2 GB)</option>
+                            <option value="qwen3-4b-q4_k_m">Qwen3 4B (Max Nuance · 2.6 GB)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Local Server URL</label>
+                          <input
+                            value={cfg.translate.local_server_url}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                translate: { ...cfg.translate, local_server_url: e.target.value },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num focus:outline-none"
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -1838,11 +1930,13 @@ export default function App() {
 
                 {prefSection === "vision" && (
                   <>
-                    <div className="pb-6 flex items-center justify-between gap-6">
+                    <div className="pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
                         <div className="text-sm font-medium text-[#F4F3F0]">Vision Engine</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
-                          Built-in Windows OCR (~30ms) or Vision LLM for stylized fonts
+                          {isAndroid
+                            ? "On-device Android ML Kit OCR (0 MB) or Vision LLM for stylized fonts"
+                            : "Built-in Windows OCR (~30ms), local PaddleOCR v5, or Vision LLM"}
                         </div>
                       </div>
                       <select
@@ -1855,14 +1949,18 @@ export default function App() {
                         }
                         className="bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
                       >
-                        <option value="native_ocr">Native Windows OCR (~30ms, 0 MB)</option>
+                        <option value="native_ocr">
+                          {isAndroid
+                            ? "Native Android OCR (ML Kit · 0 MB)"
+                            : "Native Windows OCR (~30ms, 0 MB)"}
+                        </option>
                         <option value="local_paddle_ocr">Local PaddleOCR v5 (ONNX · All Languages)</option>
                         <option value="vision_llm_open_ai_compat">Vision LLM (Local / Custom)</option>
                         <option value="vision_llm_gemini">Google Gemini Vision</option>
                       </select>
                     </div>
 
-                    <div className="py-6 grid grid-cols-2 gap-4">
+                    <div className={`py-6 grid gap-4 ${isAndroid ? "grid-cols-1" : "grid-cols-2"}`}>
                       <div>
                         <label className="text-xs text-[#8B8B90]">Poll Interval (ms)</label>
                         <input
@@ -1877,29 +1975,31 @@ export default function App() {
                           className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num focus:outline-none"
                         />
                       </div>
-                      <div>
-                        <label className="text-xs text-[#8B8B90]">Windows OCR Language</label>
-                        <select
-                          value={cfg.vision.ocr_language ?? "auto"}
-                          onChange={(e) =>
-                            updateConfig({
-                              ...cfg,
-                              vision: {
-                                ...cfg.vision,
-                                ocr_language: e.target.value === "auto" ? null : e.target.value,
-                              },
-                            })
-                          }
-                          className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs"
-                        >
-                          <option value="auto">System Default</option>
-                          {ocrLangs.map((t) => (
-                            <option key={t} value={t}>
-                              {t}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      {!isAndroid && (
+                        <div>
+                          <label className="text-xs text-[#8B8B90]">Windows OCR Language</label>
+                          <select
+                            value={cfg.vision.ocr_language ?? "auto"}
+                            onChange={(e) =>
+                              updateConfig({
+                                ...cfg,
+                                vision: {
+                                  ...cfg.vision,
+                                  ocr_language: e.target.value === "auto" ? null : e.target.value,
+                                },
+                              })
+                            }
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs"
+                          >
+                            <option value="auto">System Default</option>
+                            {ocrLangs.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
 
                     {cfg.vision.backend === "vision_llm_open_ai_compat" && (
@@ -1993,31 +2093,23 @@ export default function App() {
                 {prefSection === "models" && (
                   <>
                     {hwRec && (
-                      <div className="pb-6 space-y-3">
-                        <div className="flex items-start justify-between gap-4">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-medium text-[#F4F3F0]">
-                                Recommended for This Machine
-                              </span>
-                              <span className="text-[11px] font-medium text-[#D95D39]">
-                                {hwRec.tier_label}
-                              </span>
-                            </div>
-                            <p className="text-xs text-[#8B8B90] mt-1 leading-relaxed">
-                              {hwRec.reason}
-                            </p>
-                          </div>
+                      <div className="pb-7 space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-[#F4F3F0]">
+                            Recommended for This Device
+                          </span>
+                          <span className="text-[11px] font-medium text-[#D95D39]">
+                            {hwRec.tier_label}
+                          </span>
                         </div>
+                        <p className="text-xs text-[#8B8B90] leading-relaxed">
+                          {hwRec.reason}
+                        </p>
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono-num text-[#6E6E75]">
-                          <span>
-                            {(hwRec.specs.total_ram_mb / 1024).toFixed(1)} GB RAM
-                          </span>
+                          <span>{(hwRec.specs.total_ram_mb / 1024).toFixed(1)} GB RAM</span>
                           <span>{hwRec.specs.cpu_cores} cores</span>
-                          <span>
-                            ~{(hwRec.estimated_ram_mb / 1024).toFixed(1)} GB BabelLens
-                          </span>
+                          <span>~{(hwRec.estimated_ram_mb / 1024).toFixed(1)} GB BabelLens</span>
                           <span className="text-[#9E9EA6]">
                             ~{(hwRec.remaining_headroom_mb / 1024).toFixed(1)} GB headroom kept for
                             other apps
@@ -2059,7 +2151,7 @@ export default function App() {
                               ? "Preparing Offline Stack…"
                               : hwRec.missing_model_ids.length > 0
                                 ? `Download & Activate Recommended (${hwRec.missing_model_ids.length} left)`
-                                : "Activate Recommended Offline Stack"}
+                                : "Activate Recommended Stack"}
                           </button>
 
                           {hwRec.tier !== "light" && (
@@ -2073,103 +2165,155 @@ export default function App() {
                               disabled={installingStack}
                               className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#B4B4BA] text-xs font-medium cursor-pointer transition"
                             >
-                              Use Lightest Offline (~1.9 GB RAM)
+                              Use Lightest (~1.9 GB RAM)
                             </button>
                           )}
                         </div>
                       </div>
                     )}
 
-                    <div className="py-6 flex items-center justify-between gap-4">
-                      <div>
-                        <div className="text-sm font-medium text-[#F4F3F0]">Local llama-server</div>
-                        <div className="text-xs text-[#6E6E75] mt-0.5">
-                          {localServer?.running ? "Running" : "Stopped"}
-                          {localServer?.bundled_bin ? " · Bundled binary ready" : ""}
-                          {localServer?.detected_external
-                            ? ` · Detected ${localServer.detected_external}`
-                            : ""}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={llamaBinPath}
-                          onChange={(e) => setLlamaBinPath(e.target.value)}
-                          placeholder={localServer?.bundled_bin ? "Auto (bundled)" : "llama-server"}
-                          className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num placeholder:text-[#5C5C62] focus:outline-none"
-                        />
-                        {localServer?.running ? (
-                          <button
-                            onClick={handleStopLocalServer}
-                            className="px-3 py-1.5 rounded-lg bg-[#222228] text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Stop size={12} weight="fill" /> Stop
-                          </button>
-                        ) : (
-                          <button
-                            onClick={handleStartLocalServer}
-                            className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Play size={12} weight="fill" /> Start
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {models.map((m) => {
-                      const prog = dlProgress[m.entry.id];
-                      const isRec = hwRec?.recommended_model_ids.includes(m.entry.id) ?? false;
-                      const pct =
-                        prog && prog.total_bytes
-                          ? Math.round((prog.downloaded_bytes / prog.total_bytes) * 100)
-                          : null;
+                    {(
+                      [
+                        {
+                          title: "Speech-to-Text & Voice Activity",
+                          subtitle: "On-device audio transcription and speech segmentation",
+                          kinds: ["stt_qwen3_asr", "stt_whisper", "vad"],
+                        },
+                        {
+                          title: "Screen Vision / OCR",
+                          subtitle: "Offline text detection and recognition without OS packs",
+                          kinds: ["ocr_paddle"],
+                        },
+                        {
+                          title: "Offline Translation (GGUF)",
+                          subtitle: "Local multilingual translation models sized for your RAM headroom",
+                          kinds: ["translate_gguf"],
+                        },
+                      ] as const
+                    ).map((group) => {
+                      const groupModels = models.filter((m) =>
+                        (group.kinds as readonly string[]).includes(m.entry.kind)
+                      );
+                      if (groupModels.length === 0) return null;
                       return (
-                        <div key={m.entry.id} className="py-4 flex items-center justify-between gap-6">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2.5">
-                              <span className="text-sm font-medium text-[#F4F3F0]">
-                                {m.entry.name}
-                              </span>
-                              {isRec && (
-                                <span className="text-[10px] font-medium text-[#D95D39]">
-                                  Recommended
-                                </span>
-                              )}
-                              <span className="text-[11px] font-mono-num text-[#6E6E75]">
-                                {m.entry.approx_size_mb} MB
-                              </span>
-                            </div>
-                            <p className="text-xs text-[#6E6E75] mt-0.5 truncate">
-                              {m.entry.description}
-                            </p>
-                            {prog && (
-                              <div className="mt-2 h-[2px] w-48 bg-white/10 overflow-hidden">
-                                <div
-                                  className="h-full bg-[#D95D39] transition-all"
-                                  style={{ width: `${pct ?? 20}%` }}
-                                />
-                              </div>
-                            )}
+                        <div key={group.title} className="py-6 space-y-4">
+                          <div>
+                            <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#9E9EA6]">
+                              {group.title}
+                            </h3>
+                            <p className="text-xs text-[#6E6E75] mt-0.5">{group.subtitle}</p>
                           </div>
-                          {m.installed ? (
-                            <button
-                              onClick={() => handleDeleteModel(m.entry.id)}
-                              className="text-xs text-[#8B8B90] hover:text-[#FCA5A5] flex items-center gap-1 cursor-pointer shrink-0"
-                            >
-                              <Trash size={14} /> Remove
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => handleDownloadModel(m.entry.id)}
-                              disabled={Boolean(prog)}
-                              className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
-                            >
-                              <DownloadSimple size={14} /> Download
-                            </button>
-                          )}
+
+                          <div className="divide-y divide-white/[0.05]">
+                            {groupModels.map((m) => {
+                              const prog = dlProgress[m.entry.id];
+                              const isRec =
+                                hwRec?.recommended_model_ids.includes(m.entry.id) ?? false;
+                              const pct =
+                                prog && prog.total_bytes
+                                  ? Math.round((prog.downloaded_bytes / prog.total_bytes) * 100)
+                                  : null;
+                              return (
+                                <div
+                                  key={m.entry.id}
+                                  className="py-3.5 first:pt-1 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                >
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                                      <span className="text-[13px] font-medium text-[#F4F3F0]">
+                                        {m.entry.name}
+                                      </span>
+                                      {isRec && (
+                                        <span className="text-[10px] font-medium text-[#D95D39]">
+                                          Recommended
+                                        </span>
+                                      )}
+                                      <span className="text-[11px] font-mono-num text-[#6E6E75]">
+                                        {m.entry.approx_size_mb} MB
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-[#6E6E75] leading-relaxed">
+                                      {m.entry.description}
+                                    </p>
+                                    {prog && (
+                                      <div className="pt-1">
+                                        <div className="h-[2px] w-full max-w-[200px] bg-white/10 overflow-hidden">
+                                          <div
+                                            className="h-full bg-[#D95D39] transition-all"
+                                            style={{ width: `${pct ?? 20}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="shrink-0">
+                                    {m.installed ? (
+                                      <button
+                                        onClick={() => handleDeleteModel(m.entry.id)}
+                                        className="px-3 py-1.5 rounded-lg bg-[#141417] hover:bg-[#1E1E24] text-xs text-[#8B8B90] hover:text-[#FCA5A5] flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Trash size={13} /> Remove
+                                      </button>
+                                    ) : (
+                                      <button
+                                        onClick={() => handleDownloadModel(m.entry.id)}
+                                        disabled={Boolean(prog) || installingStack}
+                                        className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <DownloadSimple size={13} /> Download
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       );
                     })}
+
+                    {!isAndroid && (
+                      <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                          <div className="text-sm font-medium text-[#F4F3F0]">
+                            Local Translation Engine (llama-server)
+                          </div>
+                          <div className="text-xs text-[#6E6E75] mt-0.5">
+                            {localServer?.running ? "Running" : "Stopped"}
+                            {localServer?.bundled_bin ? " · Bundled binary ready" : ""}
+                            {localServer?.detected_external
+                              ? ` · Detected ${localServer.detected_external}`
+                              : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            value={llamaBinPath}
+                            onChange={(e) => setLlamaBinPath(e.target.value)}
+                            placeholder={
+                              localServer?.bundled_bin ? "Auto (bundled)" : "llama-server"
+                            }
+                            className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num placeholder:text-[#5C5C62] focus:outline-none"
+                          />
+                          {localServer?.running ? (
+                            <button
+                              onClick={handleStopLocalServer}
+                              className="px-3 py-1.5 rounded-lg bg-[#222228] text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Stop size={12} weight="fill" /> Stop
+                            </button>
+                          ) : (
+                            <button
+                              onClick={handleStartLocalServer}
+                              className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Play size={12} weight="fill" /> Start
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
 
