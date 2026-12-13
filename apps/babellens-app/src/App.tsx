@@ -231,7 +231,7 @@ function ZigguratMark({ size = "sm" }: { size?: "sm" | "lg" }) {
     );
   }
   return (
-    <div className="flex flex-col items-center gap-[3px]" aria-hidden="true">
+    <div className="flex flex-col items-center gap-[3px] shrink-0" aria-hidden="true">
       <span className="block h-[2px] w-2 bg-[#F4F3F0]" />
       <span className="block h-[2px] w-3.5 bg-[#D95D39]" />
       <span className="block h-[2px] w-5 bg-[#F4F3F0]" />
@@ -282,6 +282,10 @@ export default function App() {
   const [photoLensShowOriginal, setPhotoLensShowOriginal] = useState(false);
 
   const photoLensReqRef = useRef(0);
+  const photoLensRef = useRef<PhotoLensState | null>(null);
+  photoLensRef.current = photoLens;
+  const photoLensLangPairRef = useRef<string>("");
+  const saveConfigPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const cfgRef = useRef<AppConfig | null>(null);
   cfgRef.current = cfg;
   const statusRef = useRef<RuntimeStatus>(status);
@@ -320,6 +324,98 @@ export default function App() {
     setNotice({ kind, text });
     setTimeout(() => setNotice((cur) => (cur?.text === text ? null : cur)), 3800);
   }, []);
+
+  const translatePhotoLensBlocks = useCallback(
+    async (
+      imageDataUrl: string,
+      rawBlocks: Array<{ text: string; nx: number; ny: number; nw: number; nh: number }>,
+      srcLang: string,
+      dstLang: string
+    ) => {
+      const reqId = ++photoLensReqRef.current;
+      const c = cfgRef.current;
+      const enabled = Boolean(c?.translate.enabled);
+      const backend = c?.translate.backend ?? "android_ml_kit";
+      photoLensLangPairRef.current = `${srcLang}|${dstLang}|${enabled ? "1" : "0"}|${backend}`;
+
+      const cleanBlocks = rawBlocks.map((b) => ({
+        text: (b.text ?? "").trim(),
+        translated: "",
+        nx: b.nx,
+        ny: b.ny,
+        nw: b.nw,
+        nh: b.nh,
+      }));
+
+      if (cleanBlocks.length === 0) {
+        setPhotoLens({ imageDataUrl, blocks: [] });
+        setPhotoLensLoading(false);
+        return;
+      }
+
+      setPhotoLensLoading(true);
+      try {
+        if (backend !== "android_ml_kit") {
+          await saveConfigPromiseRef.current;
+        }
+        const translatedBlocks = await Promise.all(
+          cleanBlocks.map(async (b) => {
+            if (!b.text || !enabled) {
+              return { ...b, translated: b.text };
+            }
+            try {
+              if (backend === "android_ml_kit") {
+                const tr = await translateWithAndroidMlKit(b.text, srcLang, dstLang);
+                return { ...b, translated: tr?.trim() || b.text };
+              }
+              const res = await invoke<{ translated_text?: string }>("translate_manual", {
+                text: b.text,
+              });
+              return { ...b, translated: res?.translated_text?.trim() || b.text };
+            } catch {
+              return { ...b, translated: b.text };
+            }
+          })
+        );
+
+        if (photoLensReqRef.current !== reqId) return;
+        setPhotoLens({
+          imageDataUrl,
+          blocks: translatedBlocks,
+        });
+        setPhotoLensLoading(false);
+      } catch (e) {
+        if (photoLensReqRef.current !== reqId) return;
+        setPhotoLensLoading(false);
+        notify("err", String(e));
+      }
+    },
+    [notify]
+  );
+
+  const photoSrcLang = cfg?.source_language;
+  const photoDstLang = cfg?.target_language;
+  const photoTrEnabled = cfg?.translate.enabled;
+  const photoTrBackend = cfg?.translate.backend;
+
+  useEffect(() => {
+    if (
+      photoSrcLang === undefined ||
+      photoDstLang === undefined ||
+      photoTrEnabled === undefined ||
+      photoTrBackend === undefined
+    ) {
+      return;
+    }
+    const current = photoLensRef.current;
+    if (!current || current.blocks.length === 0) return;
+    const srcLang = photoSrcLang || "auto";
+    const dstLang = photoDstLang || "en";
+    const nextPair = `${srcLang}|${dstLang}|${photoTrEnabled ? "1" : "0"}|${photoTrBackend}`;
+    if (photoLensLangPairRef.current === nextPair) return;
+    setPhotoLensShowOriginal(false);
+    void translatePhotoLensBlocks(current.imageDataUrl, current.blocks, srcLang, dstLang);
+  }, [photoSrcLang, photoDstLang, photoTrEnabled, photoTrBackend, translatePhotoLensBlocks]);
 
   const refreshTargets = useCallback(async () => {
     if (!IS_TAURI) return;
@@ -612,7 +708,6 @@ export default function App() {
     };
 
     window.__BABEL_ANDROID_PHOTO_OCR__ = (payloadJson: string) => {
-      const reqId = ++photoLensReqRef.current;
       let payload: AndroidPhotoOcrPayload;
       try {
         payload = JSON.parse(payloadJson) as AndroidPhotoOcrPayload;
@@ -637,52 +732,10 @@ export default function App() {
         blocks: initialBlocks,
       });
 
-      if (initialBlocks.length === 0) {
-        setPhotoLensLoading(false);
-        return;
-      }
-
-      setPhotoLensLoading(true);
       const c = cfgRef.current;
-
-      const run = async () => {
-        const translatedBlocks = await Promise.all(
-          initialBlocks.map(async (b) => {
-            if (!b.text || !c?.translate.enabled) {
-              return { ...b, translated: b.text };
-            }
-            try {
-              if (c.translate.backend === "android_ml_kit") {
-                const tr = await translateWithAndroidMlKit(
-                  b.text,
-                  c.source_language,
-                  c.target_language
-                );
-                return { ...b, translated: tr?.trim() || b.text };
-              }
-              const res = await invoke<{ translated_text?: string }>("translate_manual", {
-                text: b.text,
-              });
-              return { ...b, translated: res?.translated_text?.trim() || b.text };
-            } catch {
-              return { ...b, translated: b.text };
-            }
-          })
-        );
-
-        if (photoLensReqRef.current !== reqId) return;
-        setPhotoLens({
-          imageDataUrl: payload.imageDataUrl,
-          blocks: translatedBlocks,
-        });
-        setPhotoLensLoading(false);
-      };
-
-      run().catch((e) => {
-        if (photoLensReqRef.current !== reqId) return;
-        setPhotoLensLoading(false);
-        notify("err", String(e));
-      });
+      const srcLang = c?.source_language || "auto";
+      const dstLang = c?.target_language || "en";
+      void translatePhotoLensBlocks(payload.imageDataUrl, initialBlocks, srcLang, dstLang);
     };
 
     return () => {
@@ -698,16 +751,24 @@ export default function App() {
       delete window.__BABEL_ANDROID_OCR_ERR__;
       delete window.__BABEL_ANDROID_PHOTO_OCR__;
     };
-  }, [handleCaptureOnce, handleToggleOverlay, notify, refreshModels, refreshTargets, speakText]);
+  }, [
+    handleCaptureOnce,
+    handleToggleOverlay,
+    notify,
+    refreshModels,
+    refreshTargets,
+    speakText,
+    translatePhotoLensBlocks,
+  ]);
 
   const updateConfig = async (next: AppConfig) => {
     setCfg(next);
     if (!IS_TAURI) return;
-    try {
-      await invoke("save_config", { config: next });
-    } catch (e) {
+    const p = invoke<void>("save_config", { config: next }).catch((e) => {
       notify("err", String(e));
-    }
+    });
+    saveConfigPromiseRef.current = p;
+    await p;
   };
 
   const selectWindowTarget = async (win: WindowInfo) => {
@@ -1151,7 +1212,7 @@ export default function App() {
           {/* Ziggurat Brand Mark + Collapse Toggle */}
           <div
             className={`flex items-center ${
-              sidebarCollapsed ? "flex-col gap-3" : "justify-between px-2.5"
+              sidebarCollapsed ? "flex-col gap-3" : "justify-between gap-2 px-2.5"
             }`}
           >
             <div
@@ -1160,11 +1221,11 @@ export default function App() {
             >
               <ZigguratMark />
               {!sidebarCollapsed && (
-                <div className="flex items-baseline gap-1.5 min-w-0">
-                  <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0]">
+                <div className="flex flex-col leading-tight min-w-0">
+                  <span className="text-[15px] font-semibold tracking-[-0.02em] text-[#F4F3F0] truncate">
                     BabelLens
                   </span>
-                  <span className="text-[10px] font-mono-num text-[#6E6E75] tracking-tight">
+                  <span className="text-[10px] font-mono-num text-[#6E6E75] leading-none mt-0.5">
                     v{pkg.version}
                   </span>
                 </div>
@@ -1172,7 +1233,7 @@ export default function App() {
             </div>
             <button
               onClick={() => setSidebarCollapsed((c) => !c)}
-              className="p-1 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] hover:bg-white/[0.05] transition cursor-pointer"
+              className="shrink-0 p-1 rounded-md text-[#6E6E75] hover:text-[#F4F3F0] hover:bg-white/[0.05] transition cursor-pointer"
               title={sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar"}
             >
               <SidebarSimple size={15} />
@@ -2144,9 +2205,9 @@ export default function App() {
               <div className="overflow-y-auto px-4 md:px-8 py-6 select-text">
                 {photoLens ? (
                   <div className="max-w-3xl mx-auto space-y-5">
-                    {/* Top mini bar: Translated / Original toggle + Clear */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
+                    {/* Top mini bar: Translated / Original toggle + Re-translate + Clear */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <div className="inline-flex items-center bg-[#141417] border border-white/[0.08] rounded-lg p-0.5 text-[11px]">
                           <button
                             onClick={() => setPhotoLensShowOriginal(false)}
@@ -2169,6 +2230,28 @@ export default function App() {
                             {t("showOriginal")}
                           </button>
                         </div>
+                        {photoLens.blocks.length > 0 && (
+                          <button
+                            onClick={() => {
+                              setPhotoLensShowOriginal(false);
+                              void translatePhotoLensBlocks(
+                                photoLens.imageDataUrl,
+                                photoLens.blocks,
+                                cfg.source_language || "auto",
+                                cfg.target_language || "en"
+                              );
+                            }}
+                            disabled={photoLensLoading}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141417] hover:bg-[#1E1E24] disabled:opacity-50 border border-white/[0.08] text-[11px] font-medium text-[#E4E3DF] transition cursor-pointer active:scale-[0.98]"
+                            title={t("retranslate")}
+                          >
+                            <ArrowClockwise
+                              size={13}
+                              className={photoLensLoading ? "animate-spin" : ""}
+                            />
+                            <span>{t("retranslate")}</span>
+                          </button>
+                        )}
                         {photoLensLoading && (
                           <span className="text-[11px] text-[#D95D39] animate-pulse">
                             {t("translatingPhoto")}
@@ -2178,6 +2261,7 @@ export default function App() {
                       <button
                         onClick={() => {
                           photoLensReqRef.current += 1;
+                          photoLensLangPairRef.current = "";
                           setPhotoLens(null);
                           setPhotoLensLoading(false);
                         }}
@@ -2432,7 +2516,9 @@ export default function App() {
                       <div className="min-w-0">
                         <div className="text-sm font-medium text-[#F4F3F0]">{t("transcriptModel")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">
-                          Local Qwen3-ASR (offline) or cloud/custom transcription endpoint
+                          {isAndroid
+                            ? "Native Android Speech (0 MB · built-in) or cloud/custom transcription endpoint"
+                            : "Local Qwen3-ASR (offline) or cloud/custom transcription endpoint"}
                         </div>
                       </div>
                       <select
@@ -2462,8 +2548,9 @@ export default function App() {
                       </select>
                     </div>
 
-                    {(cfg.stt.backend === "local_qwen3_asr" ||
-                      cfg.stt.backend === "local_whisper") && (
+                    {!isAndroid &&
+                      (cfg.stt.backend === "local_qwen3_asr" ||
+                        cfg.stt.backend === "local_whisper") && (
                       <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-[#F4F3F0]">{t("localModel")}</div>
@@ -3172,236 +3259,345 @@ export default function App() {
 
                 {prefSection === "models" && (
                   <>
-                    {hwRec && (
-                      <div className="pb-7 space-y-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-[#F4F3F0]">
-                            {t("recommendedForDevice")}
-                          </span>
-                          <span className="text-[11px] font-medium text-[#D95D39]">
-                            {hwRec.tier_label}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#8B8B90] leading-relaxed">
-                          {hwRec.reason}
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono-num text-[#6E6E75]">
-                          <span>{(hwRec.specs.total_ram_mb / 1024).toFixed(1)} GB RAM</span>
-                          <span>{hwRec.specs.cpu_cores} cores</span>
-                          {hwRec.specs.gpu_name && (
-                            <span>
-                              {hwRec.specs.gpu_name} ({(hwRec.specs.gpu_vram_mb / 1024).toFixed(0)} GB)
-                            </span>
-                          )}
-                          <span>~{(hwRec.estimated_ram_mb / 1024).toFixed(1)} GB BabelLens</span>
-                          <span className="text-[#9E9EA6]">
-                            ~{(hwRec.remaining_headroom_mb / 1024).toFixed(1)} GB headroom kept for
-                            other apps
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          {hwRec.recommended_model_ids.map((id) => {
-                            const done = models.some((m) => m.entry.id === id && m.installed);
-                            return (
-                              <span
-                                key={id}
-                                className={`px-2 py-0.5 rounded text-[11px] font-mono-num ${
-                                  done
-                                    ? "bg-[#18181C] text-[#E4E3DF]"
-                                    : "bg-[#121215] text-[#6E6E75]"
-                                }`}
-                              >
-                                {done ? "✓ " : ""}
-                                {id}
-                              </span>
-                            );
-                          })}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            onClick={() =>
-                              handleInstallOfflineStack(
-                                hwRec.recommended_model_ids,
-                                hwRec.tier_label
-                              )
-                            }
-                            disabled={installingStack}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer transition"
-                          >
-                            <DownloadSimple size={14} />
-                            {installingStack
-                              ? "Preparing Offline Stack…"
-                              : hwRec.missing_model_ids.length > 0
-                                ? `Download & Activate Recommended (${hwRec.missing_model_ids.length} left)`
-                                : "Activate Recommended Stack"}
-                          </button>
-
-                          {hwRec.tier !== "light" && (
-                            <button
-                              onClick={() =>
-                                handleInstallOfflineStack(
-                                  hwRec.lightest_model_ids,
-                                  "Lightest Offline"
-                                )
-                              }
-                              disabled={installingStack}
-                              className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#B4B4BA] text-xs font-medium cursor-pointer transition"
-                            >
-                              Use Lightest (~1.9 GB RAM)
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {(
-                      [
-                        {
-                          title: "Speech-to-Text & Voice Activity",
-                          subtitle: "On-device audio transcription and speech segmentation",
-                          kinds: ["stt_qwen3_asr", "stt_whisper", "vad"],
-                        },
-                        {
-                          title: "Screen Vision / OCR",
-                          subtitle: "Offline text detection and recognition without OS packs",
-                          kinds: ["ocr_paddle"],
-                        },
-                        {
-                          title: "Offline Translation (GGUF)",
-                          subtitle: "Local multilingual translation models sized for your RAM headroom",
-                          kinds: ["translate_gguf"],
-                        },
-                      ] as const
-                    ).map((group) => {
-                      const groupModels = models
-                        .filter((m) => (group.kinds as readonly string[]).includes(m.entry.kind))
-                        .sort((a, b) => {
-                          const aRec = hwRec?.recommended_model_ids.includes(a.entry.id) ? 1 : 0;
-                          const bRec = hwRec?.recommended_model_ids.includes(b.entry.id) ? 1 : 0;
-                          return bRec - aRec;
-                        });
-                      if (groupModels.length === 0) return null;
-                      return (
-                        <div key={group.title} className="py-6 space-y-4">
+                    {isAndroid ? (
+                      <>
+                        <div className="pb-6 space-y-4">
                           <div>
-                            <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#9E9EA6]">
-                              {group.title}
+                            <h3 className="text-sm font-medium text-[#F4F3F0]">
+                              {t("androidEnginesTitle")}
                             </h3>
-                            <p className="text-xs text-[#6E6E75] mt-0.5">{group.subtitle}</p>
+                            <p className="text-xs text-[#6E6E75] mt-1 leading-relaxed">
+                              {t("androidEnginesDesc")}
+                            </p>
                           </div>
 
-                          <div className="divide-y divide-white/[0.05]">
-                            {groupModels.map((m) => {
-                              const prog = dlProgress[m.entry.id];
-                              const isRec =
-                                hwRec?.recommended_model_ids.includes(m.entry.id) ?? false;
-                              const pct =
-                                prog && prog.total_bytes
-                                  ? Math.round((prog.downloaded_bytes / prog.total_bytes) * 100)
-                                  : null;
-                              return (
-                                <div
-                                  key={m.entry.id}
-                                  className="py-3.5 first:pt-1 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                                >
-                                  <div className="min-w-0 flex-1 space-y-1">
-                                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                                      <span className="text-[13px] font-medium text-[#F4F3F0]">
-                                        {m.entry.name}
-                                      </span>
-                                      {isRec && (
-                                        <span className="text-[10px] font-medium text-[#D95D39]">
-                                          {t("recommended")}
-                                        </span>
-                                      )}
-                                      <span className="text-[11px] font-mono-num text-[#6E6E75]">
-                                        {m.entry.approx_size_mb} MB
-                                      </span>
-                                    </div>
-                                    <p className="text-xs text-[#6E6E75] leading-relaxed">
-                                      {m.entry.description}
-                                    </p>
-                                    {prog && (
-                                      <div className="pt-1">
-                                        <div className="h-[2px] w-full max-w-[200px] bg-white/10 overflow-hidden">
-                                          <div
-                                            className="h-full bg-[#D95D39] transition-all"
-                                            style={{ width: `${pct ?? 20}%` }}
-                                          />
+                          <div className="rounded-xl bg-[#141417] border border-white/[0.06] divide-y divide-white/[0.06]">
+                            {[
+                              {
+                                name: "Native Android Speech",
+                                detail: "0 MB · 100+ languages",
+                                role: "Speech-to-Text",
+                              },
+                              {
+                                name: "Google ML Kit Multi-Script OCR",
+                                detail: "0 MB · Offline",
+                                role: "Camera, Photo & Screen Vision",
+                              },
+                              {
+                                name: "Google ML Kit On-Device Translation",
+                                detail: "59 languages · Offline",
+                                role: "Text & Speech Translation",
+                              },
+                            ].map((engine) => (
+                              <div
+                                key={engine.name}
+                                className="px-4 py-3.5 flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="text-[13px] font-medium text-[#F4F3F0]">
+                                    {engine.name}
+                                  </div>
+                                  <div className="text-xs text-[#8B8B90] flex flex-wrap items-center gap-x-2">
+                                    <span>{engine.role}</span>
+                                    <span className="text-[#5C5C62]">·</span>
+                                    <span className="font-mono-num text-[#6E6E75]">
+                                      {engine.detail}
+                                    </span>
+                                  </div>
+                                </div>
+                                <span className="shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[11px] font-medium">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                  Ready
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {models.some((m) => m.installed) && (
+                          <div className="py-6 space-y-4">
+                            <div>
+                              <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#D95D39]">
+                                {t("unusedDesktopModels")}
+                              </h3>
+                              <p className="text-xs text-[#6E6E75] mt-0.5 leading-relaxed">
+                                Desktop ONNX/GGUF files are not used on Android. Remove them to
+                                reclaim phone storage.
+                              </p>
+                            </div>
+
+                            <div className="divide-y divide-white/[0.05]">
+                              {models
+                                .filter((m) => m.installed)
+                                .map((m) => {
+                                  const sizeMb =
+                                    m.installed_bytes > 0
+                                      ? Math.max(1, Math.round(m.installed_bytes / (1024 * 1024)))
+                                      : m.entry.approx_size_mb;
+                                  return (
+                                    <div
+                                      key={m.entry.id}
+                                      className="py-3.5 first:pt-1 last:pb-0 flex items-center justify-between gap-3"
+                                    >
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-x-2">
+                                          <span className="text-[13px] font-medium text-[#F4F3F0]">
+                                            {m.entry.name}
+                                          </span>
+                                          <span className="text-[11px] font-mono-num text-[#8B8B90]">
+                                            {sizeMb} MB
+                                          </span>
+                                        </div>
+                                        <div className="text-[11px] font-mono-num text-[#6E6E75] truncate">
+                                          {m.entry.id}
                                         </div>
                                       </div>
-                                    )}
-                                  </div>
-
-                                  <div className="shrink-0">
-                                    {m.installed ? (
                                       <button
                                         onClick={() => handleDeleteModel(m.entry.id)}
-                                        className="px-3 py-1.5 rounded-lg bg-[#141417] hover:bg-[#1E1E24] text-xs text-[#8B8B90] hover:text-[#FCA5A5] flex items-center gap-1.5 cursor-pointer"
+                                        className="shrink-0 px-3 py-1.5 rounded-lg bg-[#2A1412] hover:bg-[#3A1C19] border border-[#5B211C] text-xs font-medium text-[#FCA5A5] flex items-center gap-1.5 cursor-pointer transition"
                                       >
                                         <Trash size={13} /> {t("remove")}
                                       </button>
-                                    ) : (
-                                      <button
-                                        onClick={() => handleDownloadModel(m.entry.id)}
-                                        disabled={Boolean(prog) || installingStack}
-                                        className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                                      >
-                                        <DownloadSimple size={13} /> {t("download")}
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
+                                    </div>
+                                  );
+                                })}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {hwRec && (
+                          <div className="pb-7 space-y-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-medium text-[#F4F3F0]">
+                                {t("recommendedForDevice")}
+                              </span>
+                              <span className="text-[11px] font-medium text-[#D95D39]">
+                                {hwRec.tier_label}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#8B8B90] leading-relaxed">
+                              {hwRec.reason}
+                            </p>
 
-                    {!isAndroid && (
-                      <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <div className="text-sm font-medium text-[#F4F3F0]">
-                            Local Translation Engine (llama-server)
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono-num text-[#6E6E75]">
+                              <span>{(hwRec.specs.total_ram_mb / 1024).toFixed(1)} GB RAM</span>
+                              <span>{hwRec.specs.cpu_cores} cores</span>
+                              {hwRec.specs.gpu_name && (
+                                <span>
+                                  {hwRec.specs.gpu_name} ({(hwRec.specs.gpu_vram_mb / 1024).toFixed(0)} GB)
+                                </span>
+                              )}
+                              <span>~{(hwRec.estimated_ram_mb / 1024).toFixed(1)} GB BabelLens</span>
+                              <span className="text-[#9E9EA6]">
+                                ~{(hwRec.remaining_headroom_mb / 1024).toFixed(1)} GB headroom kept for
+                                other apps
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {hwRec.recommended_model_ids.map((id) => {
+                                const done = models.some((m) => m.entry.id === id && m.installed);
+                                return (
+                                  <span
+                                    key={id}
+                                    className={`px-2 py-0.5 rounded text-[11px] font-mono-num ${
+                                      done
+                                        ? "bg-[#18181C] text-[#E4E3DF]"
+                                        : "bg-[#121215] text-[#6E6E75]"
+                                    }`}
+                                  >
+                                    {done ? "✓ " : ""}
+                                    {id}
+                                  </span>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                onClick={() =>
+                                  handleInstallOfflineStack(
+                                    hwRec.recommended_model_ids,
+                                    hwRec.tier_label
+                                  )
+                                }
+                                disabled={installingStack}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer transition"
+                              >
+                                <DownloadSimple size={14} />
+                                {installingStack
+                                  ? "Preparing Offline Stack…"
+                                  : hwRec.missing_model_ids.length > 0
+                                    ? `Download & Activate Recommended (${hwRec.missing_model_ids.length} left)`
+                                    : "Activate Recommended Stack"}
+                              </button>
+
+                              {hwRec.tier !== "light" && (
+                                <button
+                                  onClick={() =>
+                                    handleInstallOfflineStack(
+                                      hwRec.lightest_model_ids,
+                                      "Lightest Offline"
+                                    )
+                                  }
+                                  disabled={installingStack}
+                                  className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#B4B4BA] text-xs font-medium cursor-pointer transition"
+                                >
+                                  Use Lightest (~1.9 GB RAM)
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-xs text-[#6E6E75] mt-0.5">
-                            {localServer?.running ? t("running") : t("stopped")}
-                            {localServer?.bundled_bin ? " · Bundled binary ready" : ""}
-                            {localServer?.detected_external
-                              ? ` · Detected ${localServer.detected_external}`
-                              : ""}
+                        )}
+
+                        {(
+                          [
+                            {
+                              title: "Speech-to-Text & Voice Activity",
+                              subtitle: "On-device audio transcription and speech segmentation",
+                              kinds: ["stt_qwen3_asr", "stt_whisper", "vad"],
+                            },
+                            {
+                              title: "Screen Vision / OCR",
+                              subtitle: "Offline text detection and recognition without OS packs",
+                              kinds: ["ocr_paddle"],
+                            },
+                            {
+                              title: "Offline Translation (GGUF)",
+                              subtitle: "Local multilingual translation models sized for your RAM headroom",
+                              kinds: ["translate_gguf"],
+                            },
+                          ] as const
+                        ).map((group) => {
+                          const groupModels = models
+                            .filter((m) => (group.kinds as readonly string[]).includes(m.entry.kind))
+                            .sort((a, b) => {
+                              const aRec = hwRec?.recommended_model_ids.includes(a.entry.id) ? 1 : 0;
+                              const bRec = hwRec?.recommended_model_ids.includes(b.entry.id) ? 1 : 0;
+                              return bRec - aRec;
+                            });
+                          if (groupModels.length === 0) return null;
+                          return (
+                            <div key={group.title} className="py-6 space-y-4">
+                              <div>
+                                <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#9E9EA6]">
+                                  {group.title}
+                                </h3>
+                                <p className="text-xs text-[#6E6E75] mt-0.5">{group.subtitle}</p>
+                              </div>
+
+                              <div className="divide-y divide-white/[0.05]">
+                                {groupModels.map((m) => {
+                                  const prog = dlProgress[m.entry.id];
+                                  const isRec =
+                                    hwRec?.recommended_model_ids.includes(m.entry.id) ?? false;
+                                  const pct =
+                                    prog && prog.total_bytes
+                                      ? Math.round((prog.downloaded_bytes / prog.total_bytes) * 100)
+                                      : null;
+                                  return (
+                                    <div
+                                      key={m.entry.id}
+                                      className="py-3.5 first:pt-1 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                    >
+                                      <div className="min-w-0 flex-1 space-y-1">
+                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                                          <span className="text-[13px] font-medium text-[#F4F3F0]">
+                                            {m.entry.name}
+                                          </span>
+                                          {isRec && (
+                                            <span className="text-[10px] font-medium text-[#D95D39]">
+                                              {t("recommended")}
+                                            </span>
+                                          )}
+                                          <span className="text-[11px] font-mono-num text-[#6E6E75]">
+                                            {m.entry.approx_size_mb} MB
+                                          </span>
+                                        </div>
+                                        <p className="text-xs text-[#6E6E75] leading-relaxed">
+                                          {m.entry.description}
+                                        </p>
+                                        {prog && (
+                                          <div className="pt-1">
+                                            <div className="h-[2px] w-full max-w-[200px] bg-white/10 overflow-hidden">
+                                              <div
+                                                className="h-full bg-[#D95D39] transition-all"
+                                                style={{ width: `${pct ?? 20}%` }}
+                                              />
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      <div className="shrink-0">
+                                        {m.installed ? (
+                                          <button
+                                            onClick={() => handleDeleteModel(m.entry.id)}
+                                            className="px-3 py-1.5 rounded-lg bg-[#141417] hover:bg-[#1E1E24] text-xs text-[#8B8B90] hover:text-[#FCA5A5] flex items-center gap-1.5 cursor-pointer"
+                                          >
+                                            <Trash size={13} /> {t("remove")}
+                                          </button>
+                                        ) : (
+                                          <button
+                                            onClick={() => handleDownloadModel(m.entry.id)}
+                                            disabled={Boolean(prog) || installingStack}
+                                            className="px-3 py-1.5 rounded-lg bg-[#1A1A1E] hover:bg-[#24242A] disabled:opacity-50 text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                                          >
+                                            <DownloadSimple size={13} /> {t("download")}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                          <div>
+                            <div className="text-sm font-medium text-[#F4F3F0]">
+                              Built-in Offline Translation Engine
+                            </div>
+                            <div className="text-xs text-[#6E6E75] mt-0.5">
+                              {localServer?.running
+                                ? "Auto-managed · Ready"
+                                : "Standby (auto-starts on first translate)"}
+                              {localServer?.detected_external
+                                ? ` · Detected ${localServer.detected_external}`
+                                : ""}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={llamaBinPath}
+                              onChange={(e) => setLlamaBinPath(e.target.value)}
+                              placeholder={
+                                localServer?.bundled_bin ? "Auto (bundled)" : "llama-server"
+                              }
+                              className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num placeholder:text-[#5C5C62] focus:outline-none"
+                            />
+                            {localServer?.running ? (
+                              <button
+                                onClick={handleStopLocalServer}
+                                className="px-3 py-1.5 rounded-lg bg-[#222228] text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Stop size={12} weight="fill" /> {t("stop")}
+                              </button>
+                            ) : (
+                              <button
+                                onClick={handleStartLocalServer}
+                                className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Play size={12} weight="fill" /> {t("start")}
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <input
-                            value={llamaBinPath}
-                            onChange={(e) => setLlamaBinPath(e.target.value)}
-                            placeholder={
-                              localServer?.bundled_bin ? "Auto (bundled)" : "llama-server"
-                            }
-                            className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num placeholder:text-[#5C5C62] focus:outline-none"
-                          />
-                          {localServer?.running ? (
-                            <button
-                              onClick={handleStopLocalServer}
-                              className="px-3 py-1.5 rounded-lg bg-[#222228] text-[#F4F3F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Stop size={12} weight="fill" /> {t("stop")}
-                            </button>
-                          ) : (
-                            <button
-                              onClick={handleStartLocalServer}
-                              className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Play size={12} weight="fill" /> {t("start")}
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                      </>
                     )}
                   </>
                 )}

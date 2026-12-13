@@ -657,8 +657,16 @@ class MainActivity : TauriActivity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            if (nativeSpeechLang.isNotBlank() && nativeSpeechLang != "auto") {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, nativeSpeechLang)
+            putExtra("android.speech.extra.MASK_OFFENSIVE_WORDS", false)
+            putExtra("android.speech.extra.PROFANITY_FILTER", false)
+            val rawLang = nativeSpeechLang.trim()
+            if (rawLang.isNotBlank() && !rawLang.equals("auto", ignoreCase = true)) {
+                val speechLocale = when (rawLang.lowercase().replace('_', '-')) {
+                    "yue" -> "yue-Hant-HK"
+                    "zh" -> "zh-CN"
+                    else -> rawLang
+                }
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLocale)
             }
         }
         try {
@@ -764,6 +772,31 @@ class MainActivity : TauriActivity() {
         captureThread = null
     }
 
+    private fun resolveMlKitLanguage(tag: String): String? {
+        val norm = tag.trim().lowercase().replace('_', '-')
+        if (norm.isEmpty() || norm == "auto" || norm == "und") return null
+        val aliased = when {
+            norm == "yue" || norm == "yue-hk" || norm == "yue-hant" || norm == "cmn" ||
+                norm.startsWith("cmn-") || norm == "zh-cn" || norm == "zh-tw" ||
+                norm == "zh-hk" || norm == "zh-hans" || norm == "zh-hant" ||
+                norm.startsWith("zh") || norm.startsWith("yue") -> TranslateLanguage.CHINESE
+            norm == "fil" || norm == "fil-ph" || norm.startsWith("fil-") -> TranslateLanguage.TAGALOG
+            norm == "nb" || norm == "nn" || norm == "no-no" ||
+                norm.startsWith("nb-") || norm.startsWith("nn-") -> TranslateLanguage.NORWEGIAN
+            norm == "iw" || norm.startsWith("iw-") -> TranslateLanguage.HEBREW
+            norm == "in" || norm.startsWith("in-") -> TranslateLanguage.INDONESIAN
+            norm == "sr" || norm.startsWith("sr-") -> TranslateLanguage.CROATIAN
+            else -> null
+        }
+        if (aliased != null) return aliased
+        TranslateLanguage.fromLanguageTag(norm)?.let { return it }
+        val base = norm.substringBefore('-')
+        if (base != norm) {
+            TranslateLanguage.fromLanguageTag(base)?.let { return it }
+        }
+        return null
+    }
+
     inner class BabelAndroidBridge {
         @JavascriptInterface
         fun hasAudioPermission(): Boolean = hasRecordAudioPermission()
@@ -847,7 +880,7 @@ class MainActivity : TauriActivity() {
                 notifyJsTranslateRes(reqId, text, null)
                 return
             }
-            val dst = TranslateLanguage.fromLanguageTag(dstLang.trim())
+            val dst = resolveMlKitLanguage(dstLang)
             if (dst == null) {
                 notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: $dstLang")
                 return
@@ -862,7 +895,7 @@ class MainActivity : TauriActivity() {
                             notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: undetermined")
                             return@addOnSuccessListener
                         }
-                        val resolvedSrc = TranslateLanguage.fromLanguageTag(identified)
+                        val resolvedSrc = resolveMlKitLanguage(identified)
                         if (resolvedSrc == null) {
                             notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: $identified")
                             return@addOnSuccessListener
@@ -874,7 +907,7 @@ class MainActivity : TauriActivity() {
                         notifyJsTranslateRes(reqId, null, e.message ?: "ML Kit language identification failed")
                     }
             } else {
-                val resolvedSrc = TranslateLanguage.fromLanguageTag(trimmedSrc)
+                val resolvedSrc = resolveMlKitLanguage(trimmedSrc)
                 if (resolvedSrc == null) {
                     notifyJsTranslateRes(reqId, null, "Unsupported ML Kit language: $srcLang")
                     return

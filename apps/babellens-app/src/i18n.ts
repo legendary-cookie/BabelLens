@@ -109,7 +109,11 @@ export type UiKey =
   | "showOriginal"
   | "showTranslated"
   | "noTextDetected"
-  | "translatingPhoto";
+  | "translatingPhoto"
+  | "retranslate"
+  | "androidEnginesTitle"
+  | "androidEnginesDesc"
+  | "unusedDesktopModels";
 
 export type Dict = Record<UiKey, string>;
 
@@ -207,6 +211,11 @@ const EN: Dict = {
   showTranslated: "Translated",
   noTextDetected: "No text detected in photo",
   translatingPhoto: "Translating photo…",
+  retranslate: "Re-translate",
+  androidEnginesTitle: "Built-in Android On-Device Engines",
+  androidEnginesDesc:
+    "Android runs fast, zero-overhead native speech, OCR, and offline translation — no desktop model downloads needed.",
+  unusedDesktopModels: "Unused Desktop Model Files",
 };
 
 export const DICTS: Record<string, Dict> = {
@@ -301,6 +310,10 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "译文",
     noTextDetected: "照片中未检测到文字",
     translatingPhoto: "正在翻译照片…",
+    retranslate: "重新翻译",
+    androidEnginesTitle: "内置 Android 端侧引擎",
+    androidEnginesDesc: "Android 直接运行轻量级原生语音、OCR 与离线翻译引擎，无需下载桌面端大模型。",
+    unusedDesktopModels: "未使用的桌面端模型文件",
   },
   es: {
     listen: "Escuchar",
@@ -392,6 +405,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Traducido",
     noTextDetected: "No se detectó texto en la foto",
     translatingPhoto: "Traduciendo foto…",
+    retranslate: "Retraducir",
+    androidEnginesTitle: "Motores integrados en Android",
+    androidEnginesDesc:
+      "Android ejecuta voz nativa, OCR y traducción sin conexión al instante, sin descargar modelos de escritorio.",
+    unusedDesktopModels: "Archivos de modelos de escritorio sin usar",
   },
   fr: {
     listen: "Écouter",
@@ -483,6 +501,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Traduit",
     noTextDetected: "Aucun texte détecté sur la photo",
     translatingPhoto: "Traduction de la photo…",
+    retranslate: "Retraduire",
+    androidEnginesTitle: "Moteurs Android intégrés",
+    androidEnginesDesc:
+      "Android utilise la reconnaissance vocale, l'OCR et la traduction hors ligne natifs, sans télécharger de modèles PC.",
+    unusedDesktopModels: "Fichiers de modèles PC inutilisés",
   },
   ru: {
     listen: "Слушать",
@@ -574,6 +597,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Перевод",
     noTextDetected: "Текст на фото не обнаружен",
     translatingPhoto: "Перевод фото…",
+    retranslate: "Перевести снова",
+    androidEnginesTitle: "Встроенные движки Android",
+    androidEnginesDesc:
+      "Android использует быстрые встроенные движки речи, OCR и офлайн-перевода без загрузки настольных моделей.",
+    unusedDesktopModels: "Неиспользуемые файлы моделей для ПК",
   },
   ar: {
     listen: "استماع",
@@ -665,6 +693,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "المترجم",
     noTextDetected: "لم يتم اكتشاف نص في الصورة",
     translatingPhoto: "جارٍ ترجمة الصورة…",
+    retranslate: "إعادة الترجمة",
+    androidEnginesTitle: "محركات Android المدمجة على الجهاز",
+    androidEnginesDesc:
+      "يستخدم Android محركات أصلية سريعة للصوت والتعرف على النص والترجمة دون اتصال، دون الحاجة لتنزيل نماذج سطح المكتب.",
+    unusedDesktopModels: "ملفات نماذج سطح المكتب غير المستخدمة",
   },
   ja: {
     listen: "リスニング",
@@ -756,6 +789,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "翻訳",
     noTextDetected: "写真にテキストが見つかりませんでした",
     translatingPhoto: "写真を翻訳中…",
+    retranslate: "再翻訳",
+    androidEnginesTitle: "Android 内蔵オンデバイスエンジン",
+    androidEnginesDesc:
+      "Android では軽量な内蔵音声認識・OCR・オフライン翻訳を使用するため、PC 用モデルのダウンロードは不要です。",
+    unusedDesktopModels: "未使用のデスクトップ用モデルファイル",
   },
   ko: {
     listen: "듣기",
@@ -847,6 +885,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "번역",
     noTextDetected: "사진에서 텍스트가 감지되지 않았습니다",
     translatingPhoto: "사진 번역 중…",
+    retranslate: "다시 번역",
+    androidEnginesTitle: "Android 내장 온디바이스 엔진",
+    androidEnginesDesc:
+      "Android는 가벼운 기본 음성 인식, OCR, 오프라인 번역을 사용하므로 데스크톱 모델을 다운로드할 필요가 없습니다.",
+    unusedDesktopModels: "사용하지 않는 데스크톱 모델 파일",
   },
   de: {
     listen: "Zuhören",
@@ -938,6 +981,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Übersetzt",
     noTextDetected: "Kein Text im Foto erkannt",
     translatingPhoto: "Foto wird übersetzt…",
+    retranslate: "Neu übersetzen",
+    androidEnginesTitle: "Integrierte Android-Engines",
+    androidEnginesDesc:
+      "Android nutzt schnelle native Sprach-, OCR- und Offline-Übersetzungs-Engines — keine Desktop-Modelle nötig.",
+    unusedDesktopModels: "Ungenutzte Desktop-Modelldateien",
   },
   pt: {
     listen: "Ouvir",
@@ -1029,6 +1077,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Traduzido",
     noTextDetected: "Nenhum texto detectado na foto",
     translatingPhoto: "Traduzindo foto…",
+    retranslate: "Retraduzir",
+    androidEnginesTitle: "Motores nativos do Android",
+    androidEnginesDesc:
+      "O Android usa reconhecimento de voz, OCR e tradução offline nativos, sem precisar baixar modelos de desktop.",
+    unusedDesktopModels: "Arquivos de modelos de desktop não utilizados",
   },
   id: {
     listen: "Dengar",
@@ -1120,6 +1173,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Terjemahan",
     noTextDetected: "Tidak ada teks terdeteksi di foto",
     translatingPhoto: "Menerjemahkan foto…",
+    retranslate: "Terjemahkan ulang",
+    androidEnginesTitle: "Mesin Bawaan di Perangkat Android",
+    androidEnginesDesc:
+      "Android menjalankan suara, OCR, dan terjemahan luring bawaan yang cepat — tidak perlu mengunduh model desktop.",
+    unusedDesktopModels: "File Model Desktop Tidak Terpakai",
   },
   vi: {
     listen: "Nghe",
@@ -1211,6 +1269,11 @@ export const DICTS: Record<string, Dict> = {
     showTranslated: "Đã dịch",
     noTextDetected: "Không phát hiện văn bản trong ảnh",
     translatingPhoto: "Đang dịch ảnh…",
+    retranslate: "Dịch lại",
+    androidEnginesTitle: "Công cụ tích hợp trên Android",
+    androidEnginesDesc:
+      "Android dùng nhận diện giọng nói, OCR và dịch ngoại tuyến gốc nhanh gọn — không cần tải mô hình máy tính.",
+    unusedDesktopModels: "Tệp mô hình máy tính không dùng đến",
   },
 };
 

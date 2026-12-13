@@ -173,7 +173,7 @@ impl Default for TranslateConfig {
             backend: default_backend,
             local_model_id: "qwen3-0.6b-q4_k_m".to_string(),
             local_server_url: "http://127.0.0.1:18421/v1".to_string(),
-            system_prompt: "You are a precise real-time translator. Translate the user's text into the requested target language naturally and concisely. Output ONLY the translation with no commentary or quotes.".to_string(),
+            system_prompt: "You are a precise real-time translator. Translate the user's text into the requested target language naturally and concisely. Preserve the exact meaning, tone, slang, and profanity faithfully without censoring, softening, or omitting any words. Output ONLY the translation with no commentary or quotes.".to_string(),
             deepseek: CustomEndpointConfig {
                 base_url: "https://api.deepseek.com/v1".to_string(),
                 model: "deepseek-chat".to_string(),

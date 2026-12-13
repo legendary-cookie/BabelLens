@@ -150,11 +150,94 @@ async fn clear_history(state: State<'_, RuntimeState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Transparently ensure the bundled local `llama-server` translation engine is running and
+/// synced with `pipeline`'s `local_server_url`. Zero overhead when already running.
+async fn ensure_local_translation_ready(
+    pipeline: &Arc<Pipeline>,
+    local_server: &Arc<Mutex<LocalLlamaServer>>,
+    app: Option<&AppHandle>,
+) -> Result<(), String> {
+    {
+        let cfg = pipeline.config().await;
+        if !cfg.translate.enabled || cfg.translate.backend != TranslateBackendKind::LocalLlamaServer
+        {
+            return Ok(());
+        }
+    }
+
+    let mut srv = local_server.lock().await;
+    let mut cfg = pipeline.config().await;
+    if !cfg.translate.enabled || cfg.translate.backend != TranslateBackendKind::LocalLlamaServer {
+        return Ok(());
+    }
+
+    if srv.is_running() {
+        let current_url = srv.base_url();
+        if cfg.translate.local_server_url != current_url {
+            cfg.translate.local_server_url = current_url;
+            pipeline.update_config(cfg).await;
+        }
+        return Ok(());
+    }
+
+    let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
+    let bin_path = find_bundled_llama_server(&root).ok_or_else(|| {
+        "Local offline translation engine is not bundled in standalone BabelLens.exe. Use the Full Offline ZIP, or switch Translation Engine to DeepSeek / OpenAI / Ollama in Preferences."
+            .to_string()
+    })?;
+
+    let preferred = [
+        cfg.translate.local_model_id.as_str(),
+        "qwen3-0.6b-q4_k_m",
+        "hy-mt1.5-1.8b-q4_k_m",
+        "qwen3-1.7b-q4_k_m",
+    ];
+    let gguf_path = preferred
+        .into_iter()
+        .find_map(|id| {
+            let entry = find_model(id)?;
+            let first = entry.files.first()?;
+            let p = root.join(&entry.id).join(&first.filename);
+            p.is_file().then_some(p)
+        })
+        .ok_or_else(|| {
+            format!(
+                "No local translation model (GGUF) is installed in {}. Download a translation model in Models & Engines, or switch Translation Engine in Preferences.",
+                root.display()
+            )
+        })?;
+
+    srv.start(&bin_path, &gguf_path)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let new_url = srv.base_url();
+    let mut fresh_cfg = pipeline.config().await;
+    if fresh_cfg.translate.local_server_url != new_url {
+        fresh_cfg.translate.local_server_url = new_url;
+        pipeline.update_config(fresh_cfg).await;
+    }
+
+    if let Some(app_handle) = app {
+        let status = srv.status(&root).await;
+        let _ = app_handle.emit("local-server-status", status);
+    }
+
+    info!(
+        "Local translation engine ready at {} ({})",
+        srv.base_url(),
+        gguf_path.display()
+    );
+    Ok(())
+}
+
 #[tauri::command]
 async fn translate_manual(
+    app: AppHandle,
     state: State<'_, RuntimeState>,
     text: String,
 ) -> Result<serde_json::Value, String> {
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
     let t0 = Instant::now();
     let (translated, provider, cached) = state
         .pipeline
@@ -172,11 +255,15 @@ async fn translate_manual(
 
 #[tauri::command]
 async fn send_conversation_text(
+    app: AppHandle,
     state: State<'_, RuntimeState>,
     speaker: SpeakerRole,
     text: String,
     pre_translated: Option<String>,
 ) -> Result<Option<FeedItem>, String> {
+    if pre_translated.is_none() {
+        ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+    }
     state
         .pipeline
         .process_conversation_text(speaker, &text, pre_translated)
@@ -346,7 +433,8 @@ async fn push_mobile_audio_pcm(
 }
 
 #[tauri::command]
-async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
+async fn start_audio(app: AppHandle, state: State<'_, RuntimeState>) -> Result<(), String> {
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
     stop_audio_inner(&state).await;
 
     #[cfg(windows)]
@@ -379,7 +467,8 @@ async fn start_audio(state: State<'_, RuntimeState>) -> Result<(), String> {
 /// - Dual-channel Windows mode: Microphone -> Person 1 AND Isolated App/System Loopback -> Person 2 simultaneously.
 /// - Single-mic mode: Microphone tagged with `cfg.conversation.active_speaker`.
 #[tauri::command]
-async fn start_conversation(state: State<'_, RuntimeState>) -> Result<(), String> {
+async fn start_conversation(app: AppHandle, state: State<'_, RuntimeState>) -> Result<(), String> {
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
     stop_audio_inner(&state).await;
 
     #[cfg(windows)]
@@ -543,6 +632,7 @@ async fn capture_once(
     state: State<'_, RuntimeState>,
     override_target: Option<VisualTarget>,
 ) -> Result<Option<FeedItem>, String> {
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
     let cfg = state.pipeline.config().await;
     let target = match override_target {
         Some(t) => t,
@@ -559,6 +649,7 @@ async fn start_live_vision(
     app: AppHandle,
     state: State<'_, RuntimeState>,
 ) -> Result<(), String> {
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
     stop_vision_inner(&state).await;
     let cfg = state.pipeline.config().await;
     let target = resolve_default_visual_target(&cfg)?;
@@ -840,6 +931,7 @@ async fn local_server_status(state: State<'_, RuntimeState>) -> Result<LocalServ
 
 #[tauri::command]
 async fn start_local_server(
+    app: AppHandle,
     state: State<'_, RuntimeState>,
     llama_server_bin: String,
     model_id: String,
@@ -874,7 +966,15 @@ async fn start_local_server(
     srv.start(&bin_path, &gguf_path)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(srv.status(&root).await)
+    let new_url = srv.base_url();
+    let mut fresh_cfg = state.pipeline.config().await;
+    if fresh_cfg.translate.local_server_url != new_url {
+        fresh_cfg.translate.local_server_url = new_url;
+        state.pipeline.update_config(fresh_cfg).await;
+    }
+    let status = srv.status(&root).await;
+    let _ = app.emit("local-server-status", &status);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1321,47 +1421,18 @@ pub fn run() {
             });
 
             // Auto-start bundled local llama-server in the background for zero-setup offline translation.
-            let startup_cfg = initial_cfg.clone();
+            let startup_pipeline = pipeline.clone();
             let startup_srv = local_server.clone();
             let startup_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                if !startup_cfg.translate.enabled
-                    || startup_cfg.translate.backend != TranslateBackendKind::LocalLlamaServer
+                if let Err(e) = ensure_local_translation_ready(
+                    &startup_pipeline,
+                    &startup_srv,
+                    Some(&startup_app),
+                )
+                .await
                 {
-                    return;
-                }
-                let Ok(root) = startup_cfg.resolved_models_dir() else {
-                    return;
-                };
-                let Some(bin_path) = find_bundled_llama_server(&root) else {
-                    return;
-                };
-                let preferred = [
-                    startup_cfg.translate.local_model_id.as_str(),
-                    "qwen3-0.6b-q4_k_m",
-                    "hy-mt1.5-1.8b-q4_k_m",
-                    "qwen3-1.7b-q4_k_m",
-                ];
-                let gguf_path = preferred.into_iter().find_map(|id| {
-                    let entry = find_model(id)?;
-                    let first = entry.files.first()?;
-                    let p = root.join(&entry.id).join(&first.filename);
-                    p.is_file().then_some(p)
-                });
-                if let Some(gguf) = gguf_path {
-                    let mut srv = startup_srv.lock().await;
-                    if !srv.is_running() {
-                        match srv.start(&bin_path, &gguf).await {
-                            Ok(()) => info!(
-                                "Auto-started bundled local translation server ({}) with {}",
-                                bin_path.display(),
-                                gguf.display()
-                            ),
-                            Err(e) => warn!("Auto-start local translation server skipped: {e}"),
-                        }
-                        let status = srv.status(&root).await;
-                        let _ = startup_app.emit("local-server-status", status);
-                    }
+                    warn!("Auto-start local translation server skipped: {e}");
                 }
             });
 

@@ -54,6 +54,22 @@ pub fn find_bundled_llama_server(models_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Pick an available loopback TCP port on `127.0.0.1`, preferring `preferred` and falling back
+/// to an OS-assigned ephemeral port (`127.0.0.1:0`) if `preferred` is busy.
+pub fn pick_free_loopback_port(preferred: u16) -> u16 {
+    if preferred != 0
+        && let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", preferred))
+    {
+        return listener.local_addr().map(|a| a.port()).unwrap_or(preferred);
+    }
+    if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0))
+        && let Ok(addr) = listener.local_addr()
+    {
+        return addr.port();
+    }
+    preferred
+}
+
 /// Manages an optional local `llama-server` child process for fully offline GGUF translation/vision,
 /// and probes common local OpenAI-compatible runtimes (Ollama, LM Studio, llama-server).
 pub struct LocalLlamaServer {
@@ -69,6 +85,10 @@ impl LocalLlamaServer {
             port,
             model_path: None,
         }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     pub fn base_url(&self) -> String {
@@ -90,6 +110,10 @@ impl LocalLlamaServer {
                 gguf_path.to_string_lossy().to_string(),
             ));
         }
+
+        // Re-pick a guaranteed-free port before every spawn so two BabelLens instances
+        // or a closing previous instance can never collide on the same loopback port.
+        self.port = pick_free_loopback_port(self.port);
 
         let threads = recommended_llm_threads().to_string();
         let mut cmd = Command::new(llama_server_bin);
@@ -143,6 +167,16 @@ impl LocalLlamaServer {
         let health_url = format!("http://127.0.0.1:{}/health", self.port);
 
         for _ in 0..40 {
+            if let Some(c) = self.child.as_mut()
+                && let Ok(Some(status)) = c.try_wait()
+            {
+                self.child = None;
+                self.model_path = None;
+                return Err(BabelError::Provider {
+                    provider: "llama-server".into(),
+                    message: format!("local llama-server exited prematurely ({status})"),
+                });
+            }
             if let Ok(resp) = client.get(&health_url).send().await
                 && resp.status().is_success()
             {
@@ -203,4 +237,23 @@ pub async fn probe_local_endpoints() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_free_loopback_port_avoids_busy_preferred_port() {
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        let picked = pick_free_loopback_port(busy_port);
+        assert_ne!(picked, 0);
+        assert_ne!(picked, busy_port);
+
+        // Confirm the picked port is actually bindable.
+        let check = std::net::TcpListener::bind(("127.0.0.1", picked));
+        assert!(check.is_ok(), "picked port {picked} should be free");
+    }
 }

@@ -411,6 +411,7 @@ impl Pipeline {
             .detected_language
             .as_deref()
             .map(crate::lang::normalize_lang_code)
+            .filter(|code| crate::lang::is_script_compatible(code, &seg.text))
             .or_else(|| crate::lang::detect_language(&seg.text).map(|d| d.code.to_string()));
 
         let p1_code = crate::lang::normalize_lang_code(&cfg.conversation.person1_language);
@@ -517,6 +518,7 @@ impl Pipeline {
             seg.detected_language
                 .as_deref()
                 .map(crate::lang::normalize_lang_code)
+                .filter(|code| crate::lang::is_script_compatible(code, &seg.text))
                 .or_else(|| crate::lang::detect_language(&seg.text).map(|d| d.code.to_string()))
         };
         let detected_display = detected_code
@@ -1070,5 +1072,69 @@ mod tests {
             saw_warning,
             "expected PipelineEvent::Warning on translation failure"
         );
+    }
+
+    struct StubStt {
+        text: String,
+        detected_language: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl SttProvider for StubStt {
+        fn name(&self) -> &str {
+            "stub-stt"
+        }
+
+        async fn transcribe(
+            &self,
+            _chunk: &AudioChunk,
+            _language_hint: Option<&str>,
+        ) -> Result<crate::types::TranscriptSegment> {
+            Ok(crate::types::TranscriptSegment {
+                id: Uuid::new_v4(),
+                text: self.text.clone(),
+                detected_language: self.detected_language.clone(),
+                confidence: None,
+                duration_ms: 100,
+                provider: "stub-stt".to_string(),
+                timestamp: chrono::Utc::now(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn incompatible_stt_language_tag_falls_back_to_script_detector() {
+        let mut cfg = AppConfig {
+            source_language: "auto".to_string(),
+            target_language: "zh".to_string(),
+            ..Default::default()
+        };
+        cfg.translate.enabled = false;
+
+        let pipeline = Pipeline::new(cfg.clone());
+        let stt = StubStt {
+            text: "Previous.".to_string(),
+            detected_language: Some("Russian".to_string()),
+        };
+        let chunk = AudioChunk {
+            samples: vec![0.0; 160],
+            sample_rate: 16_000,
+            timestamp: chrono::Utc::now(),
+        };
+
+        let item = pipeline
+            .process_audio_chunk_with(&stt, None, &chunk, &cfg, SpeakerRole::Unknown)
+            .await
+            .unwrap()
+            .unwrap();
+
+        match item {
+            FeedItem::Speech {
+                source_language, ..
+            } => {
+                assert_eq!(source_language.as_deref(), Some("English"));
+            }
+            other => panic!("expected Speech item, got {other:?}"),
+        }
     }
 }

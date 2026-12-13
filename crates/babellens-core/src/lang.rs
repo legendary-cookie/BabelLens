@@ -101,11 +101,16 @@ pub fn detect_language(text: &str) -> Option<DetectedLanguage> {
     }
 
     // Statistical 69-language trigram detector (`whatlang`) for accurate Latin-script Auto Detect.
+    // Guard short Latin strings (< 12 alphabetic chars) unless whatlang explicitly marks them reliable,
+    // and always reject non-Latin languages when the required script is absent.
+    let alpha_count = trimmed.chars().filter(|c| c.is_alphabetic()).count();
     if let Some(info) = whatlang::detect(trimmed)
-        && (info.is_reliable() || info.confidence() >= 0.45)
+        && (info.is_reliable() || (alpha_count >= 12 && info.confidence() >= 0.45))
     {
         let (code, name) = whatlang_to_iso_and_name(info.lang());
-        return Some(DetectedLanguage { code, name });
+        if is_script_compatible(code, trimmed) {
+            return Some(DetectedLanguage { code, name });
+        }
     }
 
     // Fallback for very short 1-3 word Latin phrases via distinctive diacritics & stopwords.
@@ -234,7 +239,56 @@ pub fn normalize_lang_code(raw: &str) -> String {
         "turkish" => "tr".into(),
         "polish" => "pl".into(),
         "ukrainian" => "uk".into(),
+        "bulgarian" => "bg".into(),
+        "belarusian" => "be".into(),
+        "macedonian" => "mk".into(),
+        "persian" | "farsi" => "fa".into(),
+        "urdu" => "ur".into(),
+        "greek" => "el".into(),
+        "hebrew" | "iw" => "he".into(),
+        "bengali" => "bn".into(),
+        "tamil" => "ta".into(),
+        "telugu" => "te".into(),
         other => other.split(['-', '_']).next().unwrap_or(other).to_string(),
+    }
+}
+
+/// Returns `false` if `lang_code` requires a non-Latin script and `text` contains
+/// zero characters from that script (e.g. `"ru"` on pure ASCII `"Previous."`).
+pub fn is_script_compatible(lang_code: &str, text: &str) -> bool {
+    match normalize_lang_code(lang_code).as_str() {
+        "ru" | "uk" | "bg" | "be" | "mk" => text
+            .chars()
+            .any(|c| matches!(c as u32, 0x0400..=0x052F)),
+        "ar" | "fa" | "ur" => text
+            .chars()
+            .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF)),
+        "zh" | "yue" => text
+            .chars()
+            .any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)),
+        "ja" => text.chars().any(|c| {
+            matches!(
+                c as u32,
+                0x3040..=0x30FF
+                    | 0x31F0..=0x31FF
+                    | 0x4E00..=0x9FFF
+                    | 0x3400..=0x4DBF
+                    | 0xF900..=0xFAFF
+            )
+        }),
+        "ko" => text
+            .chars()
+            .any(|c| matches!(c as u32, 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F)),
+        "el" => text
+            .chars()
+            .any(|c| matches!(c as u32, 0x0370..=0x03FF | 0x1F00..=0x1FFF)),
+        "he" => text.chars().any(|c| matches!(c as u32, 0x0590..=0x05FF)),
+        "th" => text.chars().any(|c| matches!(c as u32, 0x0E00..=0x0E7F)),
+        "hi" => text.chars().any(|c| matches!(c as u32, 0x0900..=0x097F)),
+        "bn" => text.chars().any(|c| matches!(c as u32, 0x0980..=0x09FF)),
+        "ta" => text.chars().any(|c| matches!(c as u32, 0x0B80..=0x0BFF)),
+        "te" => text.chars().any(|c| matches!(c as u32, 0x0C00..=0x0C7F)),
+        _ => true,
     }
 }
 
@@ -288,5 +342,20 @@ mod tests {
         assert_eq!(detect_language("Hola, ¿cómo estás?").unwrap().code, "es");
         assert_eq!(detect_language("Bonjour, merci beaucoup").unwrap().code, "fr");
         assert_eq!(detect_language("Hello, how are you today?").unwrap().code, "en");
+    }
+
+    #[test]
+    fn rejects_false_positive_non_latin_detection_on_short_english() {
+        assert_eq!(detect_language("Previous.").unwrap().code, "en");
+        assert!(!is_script_compatible("ru", "Previous."));
+        assert!(!is_script_compatible("Russian", "Previous."));
+        assert!(is_script_compatible("ru", "Привет"));
+        assert!(!is_script_compatible("zh", "Hello"));
+        assert!(is_script_compatible("zh", "你好"));
+        assert!(!is_script_compatible("ja", "Hello"));
+        assert!(is_script_compatible("ja", "こんにちは"));
+        assert!(!is_script_compatible("ko", "Hello"));
+        assert!(is_script_compatible("ko", "안녕"));
+        assert!(is_script_compatible("en", "Previous."));
     }
 }
