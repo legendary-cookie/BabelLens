@@ -2,11 +2,17 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
 use crate::error::{BabelError, Result};
 use crate::hardware::recommended_llm_threads;
+
+/// Official prebuilt CPU `llama-server` release archive for Windows x64 standalone installs.
+pub const LLAMA_SERVER_WIN_ZIP_URL: &str =
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalServerStatus {
@@ -52,6 +58,119 @@ pub fn find_bundled_llama_server(models_dir: &Path) -> Option<PathBuf> {
     }
 
     None
+}
+
+/// Safely extract `llama-server.exe` and companion `.dll` libraries from a release ZIP archive
+/// into `bin_dir`, stripping any nested folder prefixes and blocking zip-slip traversal.
+pub fn extract_llama_runtime_zip(zip_path: &Path, bin_dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(bin_dir)?;
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| BabelError::Provider {
+        provider: "llama-server".into(),
+        message: format!("invalid llama-server archive: {e}"),
+    })?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| BabelError::Provider {
+            provider: "llama-server".into(),
+            message: format!("failed to read archive entry: {e}"),
+        })?;
+        if entry.is_dir() {
+            continue;
+        }
+        // Reject explicit traversal segments even before taking basename.
+        if entry.name().contains("..") {
+            continue;
+        }
+        let Some(fname) = Path::new(entry.name()).file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        if lower != "llama-server.exe" && !lower.ends_with(".dll") {
+            continue;
+        }
+        let out_path = bin_dir.join(fname);
+        let tmp_path = bin_dir.join(format!(".{fname}.tmp"));
+        let mut out = std::fs::File::create(&tmp_path)?;
+        std::io::copy(&mut entry, &mut out)?;
+        drop(out);
+        if out_path.exists() {
+            let _ = std::fs::remove_file(&out_path);
+        }
+        std::fs::rename(&tmp_path, &out_path)?;
+    }
+
+    let server_exe = bin_dir.join("llama-server.exe");
+    if server_exe.is_file() {
+        Ok(server_exe)
+    } else {
+        Err(BabelError::Provider {
+            provider: "llama-server".into(),
+            message: "archive did not contain llama-server.exe".into(),
+        })
+    }
+}
+
+/// Ensure a local `llama-server` executable exists; on Windows standalone installs without a
+/// bundled binary, automatically downloads and extracts the official `llama.cpp` runtime into `<models_dir>/bin/`.
+pub async fn ensure_llama_server_binary<F>(models_dir: &Path, mut on_progress: F) -> Result<PathBuf>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    if let Some(existing) = find_bundled_llama_server(models_dir) {
+        return Ok(existing);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = &mut on_progress;
+        return Err(BabelError::Provider {
+            provider: "llama-server".into(),
+            message: "llama-server is not installed on PATH; install llama.cpp or switch Translation Engine to Ollama / DeepSeek / OpenAI.".into(),
+        });
+    }
+
+    #[cfg(windows)]
+    {
+        let bin_dir = models_dir.join("bin");
+        tokio::fs::create_dir_all(&bin_dir).await?;
+        let tmp_zip = bin_dir.join(".llama-server-win.zip.tmp");
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(600))
+            .build()?;
+        let resp = client
+            .get(LLAMA_SERVER_WIN_ZIP_URL)
+            .send()
+            .await?
+            .error_for_status()?;
+        let total = resp.content_length();
+
+        let mut file = tokio::fs::File::create(&tmp_zip).await?;
+        let mut downloaded = 0u64;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            file.write_all(&bytes).await?;
+            downloaded += bytes.len() as u64;
+            on_progress(downloaded, total);
+        }
+        file.flush().await?;
+        drop(file);
+
+        let zip_for_extract = tmp_zip.clone();
+        let bin_for_extract = bin_dir.clone();
+        let extracted = tokio::task::spawn_blocking(move || {
+            extract_llama_runtime_zip(&zip_for_extract, &bin_for_extract)
+        })
+        .await
+        .map_err(|e| BabelError::Provider {
+            provider: "llama-server".into(),
+            message: format!("extract task panicked: {e}"),
+        })?;
+        let _ = tokio::fs::remove_file(&tmp_zip).await;
+        extracted
+    }
 }
 
 /// Pick an available loopback TCP port on `127.0.0.1`, preferring `preferred` and falling back
@@ -255,5 +374,71 @@ mod tests {
         // Confirm the picked port is actually bindable.
         let check = std::net::TcpListener::bind(("127.0.0.1", picked));
         assert!(check.is_ok(), "picked port {picked} should be free");
+    }
+
+    #[test]
+    fn extract_llama_runtime_zip_extracts_safe_files_and_blocks_traversal() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("runtime.zip");
+        let bin_dir = tmp.path().join("bin");
+
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+
+            zw.start_file("nested/llama-server.exe", opts).unwrap();
+            zw.write_all(b"fake-server-binary").unwrap();
+
+            zw.start_file("nested/ggml-cpu.dll", opts).unwrap();
+            zw.write_all(b"fake-dll").unwrap();
+
+            zw.start_file("nested/README.txt", opts).unwrap();
+            zw.write_all(b"skip-non-runtime").unwrap();
+
+            zw.start_file("../../evil.dll", opts).unwrap();
+            zw.write_all(b"must-be-blocked").unwrap();
+
+            zw.finish().unwrap();
+        }
+
+        let exe = extract_llama_runtime_zip(&zip_path, &bin_dir).unwrap();
+        assert_eq!(exe, bin_dir.join("llama-server.exe"));
+        assert!(bin_dir.join("llama-server.exe").is_file());
+        assert!(bin_dir.join("ggml-cpu.dll").is_file());
+        assert!(!bin_dir.join("README.txt").exists());
+        assert!(!bin_dir.join("evil.dll").exists());
+        assert!(!tmp.path().join("evil.dll").exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads live ~25 MB llama.cpp release archive from GitHub"]
+    async fn live_standalone_llama_server_download_extract_and_health() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut last_bytes = 0u64;
+        let exe = ensure_llama_server_binary(tmp.path(), |dl, _| {
+            last_bytes = dl;
+        })
+        .await
+        .expect("ensure_llama_server_binary should download and extract llama-server.exe");
+
+        assert!(exe.is_file(), "expected {}", exe.display());
+        assert!(last_bytes > 1_000_000, "downloaded bytes={last_bytes}");
+
+        let gguf = PathBuf::from(
+            r"C:\Users\Zhen Li\.gemini\antigravity\scratch\babellens\dist-bundle\BabelLens-v0.10.3-windows-x64-FullOffline\models\qwen3-0.6b-q4_k_m\Qwen3-0.6B-Q4_K_M.gguf",
+        );
+        if gguf.is_file() {
+            let mut srv = LocalLlamaServer::new(18421);
+            srv.start(&exe, &gguf)
+                .await
+                .expect("downloaded llama-server.exe should boot and pass /health");
+            let url = format!("{}/models", srv.base_url());
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let resp = client.get(url).send().await.unwrap();
+            assert!(resp.status().is_success());
+            srv.stop().await;
+        }
     }
 }

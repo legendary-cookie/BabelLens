@@ -99,6 +99,7 @@ declare global {
       hideOverlay?: () => void;
     };
     __BABEL_ANDROID_PCM__?: (b64: string) => void;
+    __BABEL_ANDROID_AUDIO_PERM__?: (granted: boolean) => void;
     __BABEL_ANDROID_MIC_STATE__?: (state: string, mode: string) => void;
     __BABEL_ANDROID_TRANSCRIPT__?: (text: string, mode: string) => void;
     __BABEL_ANDROID_TRANSLATE_RES__?: (
@@ -260,7 +261,7 @@ export default function App() {
   const [dlProgress, setDlProgress] = useState<Record<string, DownloadProgress>>({});
   const [installingStack, setInstallingStack] = useState(false);
   const [localServer, setLocalServer] = useState<LocalServerStatus | null>(null);
-  const [llamaBinPath, setLlamaBinPath] = useState("");
+  const [startingEngine, setStartingEngine] = useState(false);
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [notice, setNotice] = useState<{ kind: "info" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -576,6 +577,9 @@ export default function App() {
     if (window.BabelAndroid?.hasAudioPermission) {
       setAndroidMicOk(Boolean(window.BabelAndroid.hasAudioPermission()));
     }
+    window.__BABEL_ANDROID_AUDIO_PERM__ = (granted: boolean) => {
+      setAndroidMicOk(granted);
+    };
 
     window.__BABEL_ANDROID_MIC_STATE__ = (micState: string, mode: string) => {
       if (micState === "started_native") {
@@ -744,6 +748,7 @@ export default function App() {
       unlistenLocalSrv.then((f) => f());
       unlistenHotkeys.then((f) => f());
       delete window.__BABEL_ANDROID_PCM__;
+      delete window.__BABEL_ANDROID_AUDIO_PERM__;
       delete window.__BABEL_ANDROID_MIC_STATE__;
       delete window.__BABEL_ANDROID_TRANSCRIPT__;
       delete window.__BABEL_ANDROID_TRANSLATE_RES__;
@@ -1017,17 +1022,32 @@ export default function App() {
   };
 
   const handleStartLocalServer = async () => {
-    if (!cfg || !IS_TAURI) return;
+    if (!cfg || !IS_TAURI || startingEngine) return;
+    setStartingEngine(true);
     try {
-      notify("info", `Starting llama-server (${cfg.translate.local_model_id})…`);
+      notify(
+        "info",
+        localServer?.bundled_bin
+          ? `Starting offline engine (${cfg.translate.local_model_id})…`
+          : `Downloading & starting offline engine (${cfg.translate.local_model_id})…`
+      );
       const srv = await invoke<LocalServerStatus>("start_local_server", {
-        llamaServerBin: llamaBinPath,
+        llamaServerBin: "",
         modelId: cfg.translate.local_model_id,
       });
       setLocalServer(srv);
-      notify("info", `llama-server ready on ${srv.base_url}`);
+      setDlProgress((prev) => {
+        const copy = { ...prev };
+        delete copy["llama-server-runtime"];
+        delete copy[cfg.translate.local_model_id];
+        return copy;
+      });
+      await refreshModels();
+      notify("info", `Offline translation engine ready`);
     } catch (e) {
       notify("err", String(e));
+    } finally {
+      setStartingEngine(false);
     }
   };
 
@@ -1094,16 +1114,19 @@ export default function App() {
       };
       await updateConfig(nextCfg);
 
-      if (localServer?.bundled_bin || llamaBinPath.trim()) {
-        try {
-          const srv = await invoke<LocalServerStatus>("start_local_server", {
-            llamaServerBin: llamaBinPath,
-            modelId: translateId,
-          });
-          setLocalServer(srv);
-        } catch {
-          // Non-fatal if user uses Ollama/LM Studio or hasn't installed llama-server yet
-        }
+      try {
+        const srv = await invoke<LocalServerStatus>("start_local_server", {
+          llamaServerBin: "",
+          modelId: translateId,
+        });
+        setLocalServer(srv);
+        setDlProgress((prev) => {
+          const copy = { ...prev };
+          delete copy["llama-server-runtime"];
+          return copy;
+        });
+      } catch (e) {
+        notify("err", String(e));
       }
 
       await refreshModels();
@@ -3558,28 +3581,52 @@ export default function App() {
                         })}
 
                         <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                          <div>
+                          <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="text-sm font-medium text-[#F4F3F0]">
                               Built-in Offline Translation Engine
                             </div>
-                            <div className="text-xs text-[#6E6E75] mt-0.5">
+                            <div className="text-xs text-[#6E6E75]">
                               {localServer?.running
                                 ? "Auto-managed · Ready"
-                                : "Standby (auto-starts on first translate)"}
+                                : localServer?.bundled_bin
+                                  ? "Standby (auto-starts on first translate)"
+                                  : "One-click setup (~25 MB engine + offline model)"}
                               {localServer?.detected_external
                                 ? ` · Detected ${localServer.detected_external}`
                                 : ""}
                             </div>
+                            {dlProgress["llama-server-runtime"] && (
+                              <div className="pt-1 space-y-1">
+                                <div className="text-[11px] font-mono-num text-[#9E9EA6]">
+                                  Downloading offline engine…{" "}
+                                  {dlProgress["llama-server-runtime"].total_bytes
+                                    ? `${Math.round(
+                                        (dlProgress["llama-server-runtime"].downloaded_bytes /
+                                          dlProgress["llama-server-runtime"].total_bytes) *
+                                          100
+                                      )}%`
+                                    : ""}
+                                </div>
+                                <div className="h-[2px] w-full max-w-[220px] bg-white/10 overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#D95D39] transition-all"
+                                    style={{
+                                      width: `${
+                                        dlProgress["llama-server-runtime"].total_bytes
+                                          ? Math.round(
+                                              (dlProgress["llama-server-runtime"].downloaded_bytes /
+                                                dlProgress["llama-server-runtime"].total_bytes) *
+                                                100
+                                            )
+                                          : 25
+                                      }%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            )}
                           </div>
-                          <div className="flex items-center gap-2">
-                            <input
-                              value={llamaBinPath}
-                              onChange={(e) => setLlamaBinPath(e.target.value)}
-                              placeholder={
-                                localServer?.bundled_bin ? "Auto (bundled)" : "llama-server"
-                              }
-                              className="w-36 bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs font-mono-num placeholder:text-[#5C5C62] focus:outline-none"
-                            />
+                          <div className="shrink-0 flex items-center gap-2">
                             {localServer?.running ? (
                               <button
                                 onClick={handleStopLocalServer}
@@ -3590,9 +3637,15 @@ export default function App() {
                             ) : (
                               <button
                                 onClick={handleStartLocalServer}
-                                className="px-3 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                                disabled={startingEngine || installingStack}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#D95D39] hover:bg-[#E56A46] disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                               >
-                                <Play size={12} weight="fill" /> {t("start")}
+                                <Play size={12} weight="fill" />{" "}
+                                {startingEngine
+                                  ? t("settingUp")
+                                  : localServer?.bundled_bin
+                                    ? t("start")
+                                    : t("oneClickSetup")}
                               </button>
                             )}
                           </div>

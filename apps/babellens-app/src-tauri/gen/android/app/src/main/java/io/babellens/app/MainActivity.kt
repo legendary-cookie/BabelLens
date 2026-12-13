@@ -146,6 +146,7 @@ class MainActivity : TauriActivity() {
             pendingNativeSpeech = false
             val granted = grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
+            notifyJsAudioPerm(granted)
             if (granted && mode != null) {
                 if (useNative) {
                     val ok = startNativeSpeechInternal(lang, mode)
@@ -548,6 +549,17 @@ class MainActivity : TauriActivity() {
         wv.post {
             wv.evaluateJavascript(
                 "window.__BABEL_ANDROID_PHOTO_OCR__ && window.__BABEL_ANDROID_PHOTO_OCR__($escaped);",
+                null
+            )
+        }
+    }
+
+    private fun notifyJsAudioPerm(granted: Boolean) {
+        val wv = hostWebView ?: return
+        val valJs = if (granted) "true" else "false"
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__BABEL_ANDROID_AUDIO_PERM__ && window.__BABEL_ANDROID_AUDIO_PERM__($valJs);",
                 null
             )
         }

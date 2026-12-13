@@ -113,7 +113,9 @@ export type UiKey =
   | "retranslate"
   | "androidEnginesTitle"
   | "androidEnginesDesc"
-  | "unusedDesktopModels";
+  | "unusedDesktopModels"
+  | "oneClickSetup"
+  | "settingUp";
 
 export type Dict = Record<UiKey, string>;
 
@@ -216,6 +218,8 @@ const EN: Dict = {
   androidEnginesDesc:
     "Android runs fast, zero-overhead native speech, OCR, and offline translation — no desktop model downloads needed.",
   unusedDesktopModels: "Unused Desktop Model Files",
+  oneClickSetup: "One-Click Setup",
+  settingUp: "Setting up…",
 };
 
 export const DICTS: Record<string, Dict> = {
@@ -314,6 +318,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesTitle: "内置 Android 端侧引擎",
     androidEnginesDesc: "Android 直接运行轻量级原生语音、OCR 与离线翻译引擎，无需下载桌面端大模型。",
     unusedDesktopModels: "未使用的桌面端模型文件",
+    oneClickSetup: "一键安装",
+    settingUp: "正在安装…",
   },
   es: {
     listen: "Escuchar",
@@ -410,6 +416,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android ejecuta voz nativa, OCR y traducción sin conexión al instante, sin descargar modelos de escritorio.",
     unusedDesktopModels: "Archivos de modelos de escritorio sin usar",
+    oneClickSetup: "Configuración en 1 clic",
+    settingUp: "Configurando…",
   },
   fr: {
     listen: "Écouter",
@@ -506,6 +514,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android utilise la reconnaissance vocale, l'OCR et la traduction hors ligne natifs, sans télécharger de modèles PC.",
     unusedDesktopModels: "Fichiers de modèles PC inutilisés",
+    oneClickSetup: "Installation en 1 clic",
+    settingUp: "Configuration…",
   },
   ru: {
     listen: "Слушать",
@@ -602,6 +612,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android использует быстрые встроенные движки речи, OCR и офлайн-перевода без загрузки настольных моделей.",
     unusedDesktopModels: "Неиспользуемые файлы моделей для ПК",
+    oneClickSetup: "Настройка в 1 клик",
+    settingUp: "Настройка…",
   },
   ar: {
     listen: "استماع",
@@ -698,6 +710,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "يستخدم Android محركات أصلية سريعة للصوت والتعرف على النص والترجمة دون اتصال، دون الحاجة لتنزيل نماذج سطح المكتب.",
     unusedDesktopModels: "ملفات نماذج سطح المكتب غير المستخدمة",
+    oneClickSetup: "إعداد بنقرة واحدة",
+    settingUp: "جارٍ الإعداد…",
   },
   ja: {
     listen: "リスニング",
@@ -794,6 +808,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android では軽量な内蔵音声認識・OCR・オフライン翻訳を使用するため、PC 用モデルのダウンロードは不要です。",
     unusedDesktopModels: "未使用のデスクトップ用モデルファイル",
+    oneClickSetup: "ワンクリック設定",
+    settingUp: "セットアップ中…",
   },
   ko: {
     listen: "듣기",
@@ -890,6 +906,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android는 가벼운 기본 음성 인식, OCR, 오프라인 번역을 사용하므로 데스크톱 모델을 다운로드할 필요가 없습니다.",
     unusedDesktopModels: "사용하지 않는 데스크톱 모델 파일",
+    oneClickSetup: "원클릭 설정",
+    settingUp: "설정 중…",
   },
   de: {
     listen: "Zuhören",
@@ -986,6 +1004,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android nutzt schnelle native Sprach-, OCR- und Offline-Übersetzungs-Engines — keine Desktop-Modelle nötig.",
     unusedDesktopModels: "Ungenutzte Desktop-Modelldateien",
+    oneClickSetup: "1-Klick-Einrichtung",
+    settingUp: "Wird eingerichtet…",
   },
   pt: {
     listen: "Ouvir",
@@ -1082,6 +1102,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "O Android usa reconhecimento de voz, OCR e tradução offline nativos, sem precisar baixar modelos de desktop.",
     unusedDesktopModels: "Arquivos de modelos de desktop não utilizados",
+    oneClickSetup: "Configurar em 1 clique",
+    settingUp: "Configurando…",
   },
   id: {
     listen: "Dengar",
@@ -1178,6 +1200,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android menjalankan suara, OCR, dan terjemahan luring bawaan yang cepat — tidak perlu mengunduh model desktop.",
     unusedDesktopModels: "File Model Desktop Tidak Terpakai",
+    oneClickSetup: "Atur 1 Klik",
+    settingUp: "Menyiapkan…",
   },
   vi: {
     listen: "Nghe",
@@ -1274,6 +1298,8 @@ export const DICTS: Record<string, Dict> = {
     androidEnginesDesc:
       "Android dùng nhận diện giọng nói, OCR và dịch ngoại tuyến gốc nhanh gọn — không cần tải mô hình máy tính.",
     unusedDesktopModels: "Tệp mô hình máy tính không dùng đến",
+    oneClickSetup: "Cài đặt 1 chạm",
+    settingUp: "Đang cài đặt…",
   },
 };
 

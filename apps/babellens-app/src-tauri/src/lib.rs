@@ -8,7 +8,7 @@ use babellens_core::config::SttBackendKind;
 use babellens_core::config::{AppConfig, TranslateBackendKind, VisionBackendKind};
 use babellens_core::hardware::{HardwareRecommendation, recommend_models};
 use babellens_core::local_server::{
-    LocalLlamaServer, LocalServerStatus, find_bundled_llama_server,
+    LocalLlamaServer, LocalServerStatus, ensure_llama_server_binary, find_bundled_llama_server,
 };
 use babellens_core::models::{
     DownloadProgress, ModelStatus, delete_model, download_model, find_model, list_model_statuses,
@@ -156,6 +156,7 @@ async fn ensure_local_translation_ready(
     pipeline: &Arc<Pipeline>,
     local_server: &Arc<Mutex<LocalLlamaServer>>,
     app: Option<&AppHandle>,
+    allow_auto_download: bool,
 ) -> Result<(), String> {
     {
         let cfg = pipeline.config().await;
@@ -181,11 +182,6 @@ async fn ensure_local_translation_ready(
     }
 
     let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
-    let bin_path = find_bundled_llama_server(&root).ok_or_else(|| {
-        "Local offline translation engine is not bundled in standalone BabelLens.exe. Use the Full Offline ZIP, or switch Translation Engine to DeepSeek / OpenAI / Ollama in Preferences."
-            .to_string()
-    })?;
-
     let preferred = [
         cfg.translate.local_model_id.as_str(),
         "qwen3-0.6b-q4_k_m",
@@ -201,11 +197,36 @@ async fn ensure_local_translation_ready(
             p.is_file().then_some(p)
         })
         .ok_or_else(|| {
-            format!(
-                "No local translation model (GGUF) is installed in {}. Download a translation model in Models & Engines, or switch Translation Engine in Preferences.",
-                root.display()
-            )
+            "Offline translation models aren't downloaded yet — open Preferences → Models and click One-Click Setup (or Download & Activate Recommended).".to_string()
         })?;
+
+    let bin_path = if let Some(found) = find_bundled_llama_server(&root) {
+        found
+    } else if allow_auto_download {
+        let app_clone = app.cloned();
+        ensure_llama_server_binary(&root, move |downloaded, total| {
+            if let Some(ah) = &app_clone {
+                let _ = ah.emit(
+                    "model-download-progress",
+                    DownloadProgress {
+                        model_id: "llama-server-runtime".to_string(),
+                        file: "llama-server.exe".to_string(),
+                        downloaded_bytes: downloaded,
+                        total_bytes: total,
+                        file_index: 1,
+                        total_files: 1,
+                    },
+                );
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        return Err(
+            "Local offline translation engine not yet downloaded; click One-Click Setup in Preferences → Models."
+                .to_string(),
+        );
+    };
 
     srv.start(&bin_path, &gguf_path)
         .await
@@ -237,7 +258,7 @@ async fn translate_manual(
     state: State<'_, RuntimeState>,
     text: String,
 ) -> Result<serde_json::Value, String> {
-    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app), true).await?;
     let t0 = Instant::now();
     let (translated, provider, cached) = state
         .pipeline
@@ -262,7 +283,7 @@ async fn send_conversation_text(
     pre_translated: Option<String>,
 ) -> Result<Option<FeedItem>, String> {
     if pre_translated.is_none() {
-        ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+        ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app), true).await?;
     }
     state
         .pipeline
@@ -434,7 +455,7 @@ async fn push_mobile_audio_pcm(
 
 #[tauri::command]
 async fn start_audio(app: AppHandle, state: State<'_, RuntimeState>) -> Result<(), String> {
-    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app), true).await?;
     stop_audio_inner(&state).await;
 
     #[cfg(windows)]
@@ -468,7 +489,7 @@ async fn start_audio(app: AppHandle, state: State<'_, RuntimeState>) -> Result<(
 /// - Single-mic mode: Microphone tagged with `cfg.conversation.active_speaker`.
 #[tauri::command]
 async fn start_conversation(app: AppHandle, state: State<'_, RuntimeState>) -> Result<(), String> {
-    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app), true).await?;
     stop_audio_inner(&state).await;
 
     #[cfg(windows)]
@@ -632,7 +653,7 @@ async fn capture_once(
     state: State<'_, RuntimeState>,
     override_target: Option<VisualTarget>,
 ) -> Result<Option<FeedItem>, String> {
-    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app), true).await?;
     let cfg = state.pipeline.config().await;
     let target = match override_target {
         Some(t) => t,
@@ -649,7 +670,7 @@ async fn start_live_vision(
     app: AppHandle,
     state: State<'_, RuntimeState>,
 ) -> Result<(), String> {
-    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app)).await?;
+    ensure_local_translation_ready(&state.pipeline, &state.local_server, Some(&app), true).await?;
     stop_vision_inner(&state).await;
     let cfg = state.pipeline.config().await;
     let target = resolve_default_visual_target(&cfg)?;
@@ -940,9 +961,22 @@ async fn start_local_server(
     let root = cfg.resolved_models_dir().map_err(|e| e.to_string())?;
 
     let bin_path = if llama_server_bin.trim().is_empty() {
-        find_bundled_llama_server(&root).ok_or_else(|| {
-            "No bundled llama-server binary found. Download the Full Offline Bundle or provide a path to llama-server.exe.".to_string()
-        })?
+        let app_clone = app.clone();
+        ensure_llama_server_binary(&root, move |downloaded, total| {
+            let _ = app_clone.emit(
+                "model-download-progress",
+                DownloadProgress {
+                    model_id: "llama-server-runtime".to_string(),
+                    file: "llama-server.exe".to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: total,
+                    file_index: 1,
+                    total_files: 1,
+                },
+            );
+        })
+        .await
+        .map_err(|e| e.to_string())?
     } else {
         PathBuf::from(llama_server_bin.trim())
     };
@@ -961,6 +995,18 @@ async fn start_local_server(
         .first()
         .ok_or_else(|| "model has no files".to_string())?;
     let gguf_path = root.join(&entry.id).join(&first_file.filename);
+    if !gguf_path.is_file() {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let app_clone = app.clone();
+        download_model(&client, &root, &entry, move |progress: DownloadProgress| {
+            let _ = app_clone.emit("model-download-progress", progress);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
 
     let mut srv = state.local_server.lock().await;
     srv.start(&bin_path, &gguf_path)
@@ -1429,6 +1475,7 @@ pub fn run() {
                     &startup_pipeline,
                     &startup_srv,
                     Some(&startup_app),
+                    false,
                 )
                 .await
                 {
