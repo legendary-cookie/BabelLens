@@ -145,8 +145,8 @@ async fn get_history(state: State<'_, RuntimeState>) -> Result<Vec<FeedItem>, St
 }
 
 #[tauri::command]
-async fn clear_history(state: State<'_, RuntimeState>) -> Result<(), String> {
-    state.pipeline.clear_history().await;
+async fn clear_history(state: State<'_, RuntimeState>, scope: Option<String>) -> Result<(), String> {
+    state.pipeline.clear_history_scope(scope.as_deref()).await;
     Ok(())
 }
 

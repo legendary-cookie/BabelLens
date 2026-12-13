@@ -26,6 +26,7 @@ import {
 } from "@phosphor-icons/react";
 import pkg from "../package.json";
 import { LanguagePicker } from "./components/LanguagePicker";
+import { SelectMenu } from "./components/SelectMenu";
 import { UI_LANGUAGES, createTranslator } from "./i18n";
 import type {
   AppConfig,
@@ -1169,6 +1170,16 @@ export default function App() {
     [feed]
   );
 
+  const listenFeed = useMemo(
+    () => speechFeed.filter((f) => f.speaker === "unknown"),
+    [speechFeed]
+  );
+
+  const conversationFeed = useMemo(
+    () => speechFeed.filter((f) => f.speaker === "person1" || f.speaker === "person2"),
+    [speechFeed]
+  );
+
   const visionFeed = useMemo(
     () =>
       feed.filter((f): f is Extract<FeedItem, { modality: "vision" }> => f.modality === "vision"),
@@ -1457,15 +1468,24 @@ export default function App() {
                 {/* Single Audio Source Selector */}
                 {!isAndroid ? (
                   <>
-                    <select
-                      aria-label="Audio input source"
+                    <SelectMenu
+                      ariaLabel="Audio input source"
+                      searchable
+                      searchPlaceholder="Search audio sources…"
+                      align="start"
+                      triggerClassName="px-2.5 py-1.5 max-w-[200px] text-[#E4E3DF]"
+                      menuClassName="w-72"
                       value={
                         cfg.isolation.audio_target.kind === "process_loopback"
                           ? `pid:${cfg.isolation.audio_target.pid}`
                           : cfg.isolation.audio_target.kind
                       }
-                      onChange={(e) => {
-                        const v = e.target.value;
+                      placeholder={
+                        cfg.isolation.audio_target.kind === "process_loopback"
+                          ? cfg.isolation.audio_target.process_name
+                          : undefined
+                      }
+                      onChange={(v) => {
                         let audio_target = cfg.isolation.audio_target;
                         if (v === "microphone") audio_target = { kind: "microphone", device_name: null };
                         else if (v === "system_loopback") audio_target = { kind: "system_loopback" };
@@ -1480,18 +1500,30 @@ export default function App() {
                         }
                         updateConfig({ ...cfg, isolation: { ...cfg.isolation, audio_target } });
                       }}
-                      className="bg-[#141417] rounded-lg px-2.5 py-1.5 text-xs text-[#E4E3DF] focus:outline-none max-w-[180px]"
-                    >
-                      <option value="microphone">{t("microphone")}</option>
-                      <option value="system_loopback">{t("allSystemAudio")}</option>
-                      <optgroup label="Isolated App (.exe)">
-                        {processes.map((p) => (
-                          <option key={p.pid} value={`pid:${p.pid}`}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
+                      options={[
+                        { value: "microphone", label: t("microphone") },
+                        { value: "system_loopback", label: t("allSystemAudio") },
+                        ...(cfg.isolation.audio_target.kind === "process_loopback"
+                          ? (() => {
+                              const target = cfg.isolation.audio_target;
+                              return processes.some((p) => p.pid === target.pid)
+                                ? []
+                                : [
+                                    {
+                                      value: `pid:${target.pid}`,
+                                      label: target.process_name,
+                                      group: "Isolated App (.exe)",
+                                    },
+                                  ];
+                            })()
+                          : []),
+                        ...processes.map((p) => ({
+                          value: `pid:${p.pid}`,
+                          label: p.name,
+                          group: "Isolated App (.exe)",
+                        })),
+                      ]}
+                    />
 
                     <button
                       onClick={refreshTargets}
@@ -1529,11 +1561,13 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-3">
-                {speechFeed.length > 0 && (
+                {listenFeed.length > 0 && (
                   <button
                     onClick={() => {
-                      if (IS_TAURI) invoke("clear_history");
-                      setFeed([]);
+                      if (IS_TAURI) invoke("clear_history", { scope: "listen" });
+                      setFeed((prev) =>
+                        prev.filter((f) => !(f.modality === "speech" && f.speaker === "unknown"))
+                      );
                     }}
                     className="text-xs text-[#6E6E75] hover:text-[#F4F3F0] cursor-pointer"
                   >
@@ -1584,7 +1618,7 @@ export default function App() {
 
             <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 md:py-8 select-text">
               <div className="max-w-2xl mx-auto h-full flex flex-col">
-                {speechFeed.length === 0 ? (
+                {listenFeed.length === 0 ? (
                   <div className="my-auto flex flex-col items-center text-center py-16">
                     <ZigguratMark size="lg" />
                     <h2 className="mt-6 text-lg font-medium tracking-[-0.02em] text-[#F4F3F0]">
@@ -1596,13 +1630,15 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="divide-y divide-white/[0.06]">
-                    {speechFeed.map((item) => (
+                    {listenFeed.map((item) => (
                       <article key={item.id} className="py-5 first:pt-0 group space-y-1.5">
                         <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
                           <div className="flex items-center gap-2">
                             {item.source_language && (
                               <span className="text-[#D95D39] font-medium">
-                                Detected · {item.source_language}
+                                {cfg.source_language === "auto"
+                                  ? `Detected · ${item.source_language}`
+                                  : item.source_language}
                               </span>
                             )}
                             <span className="font-mono-num">{item.stt_provider}</span>
@@ -1736,6 +1772,26 @@ export default function App() {
                   </div>
                 )}
 
+                {conversationFeed.length > 0 && (
+                  <button
+                    onClick={() => {
+                      if (IS_TAURI) invoke("clear_history", { scope: "conversation" });
+                      setFeed((prev) =>
+                        prev.filter(
+                          (f) =>
+                            !(
+                              f.modality === "speech" &&
+                              (f.speaker === "person1" || f.speaker === "person2")
+                            )
+                        )
+                      );
+                    }}
+                    className="text-xs text-[#6E6E75] hover:text-[#F4F3F0] px-1.5 cursor-pointer"
+                  >
+                    {t("clear")}
+                  </button>
+                )}
+
                 <button
                   onClick={toggleConversation}
                   className={`px-4 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer active:scale-[0.98] ${
@@ -1828,8 +1884,8 @@ export default function App() {
             {faceToFace ? (
               <div className="flex-1 flex flex-col landscape:flex-row md:flex-row min-h-0 divide-y landscape:divide-y-0 landscape:divide-x md:divide-y-0 md:divide-x divide-white/[0.08] select-text">
                 {(() => {
-                  const latestForP2 = speechFeed.find((t) => t.speaker === "person1");
-                  const latestForP1 = speechFeed.find((t) => t.speaker === "person2");
+                  const latestForP2 = conversationFeed.find((t) => t.speaker === "person1");
+                  const latestForP1 = conversationFeed.find((t) => t.speaker === "person2");
                   return (
                     <>
                       <div className="flex-1 flex flex-col justify-between p-5 bg-[#0D0D0F] rotate-180 landscape:rotate-0 md:rotate-0 min-h-0 overflow-y-auto">
@@ -1932,7 +1988,7 @@ export default function App() {
             ) : (
             <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 md:py-8 select-text">
               <div className="max-w-2xl mx-auto h-full flex flex-col">
-                {speechFeed.length === 0 ? (
+                {conversationFeed.length === 0 ? (
                   <div className="my-auto flex flex-col items-center text-center py-16">
                     <ZigguratMark size="lg" />
                     <h2 className="mt-6 text-lg font-medium tracking-[-0.02em] text-[#F4F3F0]">
@@ -1944,7 +2000,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6 pb-8">
-                    {[...speechFeed].reverse().map((turn) => {
+                    {[...conversationFeed].reverse().map((turn) => {
                       const isP1 = turn.speaker === "person1";
                       return (
                         <div
@@ -2522,17 +2578,18 @@ export default function App() {
                         <div className="text-sm font-medium text-[#F4F3F0]">{t("uiLanguage")}</div>
                         <div className="text-xs text-[#6E6E75] mt-0.5">{t("uiLanguageDesc")}</div>
                       </div>
-                      <select
+                      <SelectMenu
+                        ariaLabel={t("uiLanguage")}
+                        searchable
+                        searchPlaceholder="Search languages…"
+                        align="end"
+                        containerClassName="w-full sm:w-auto"
+                        triggerClassName="w-full sm:w-auto min-w-[180px]"
+                        menuClassName="w-full sm:w-64"
                         value={cfg.ui_language || "en"}
-                        onChange={(e) => updateConfig({ ...cfg, ui_language: e.target.value })}
-                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
-                      >
-                        {UI_LANGUAGES.map((l) => (
-                          <option key={l.code} value={l.code}>
-                            {l.label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(v) => updateConfig({ ...cfg, ui_language: v })}
+                        options={UI_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                      />
                     </div>
 
                     <div className="py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2544,31 +2601,37 @@ export default function App() {
                             : "Local Qwen3-ASR (offline) or cloud/custom transcription endpoint"}
                         </div>
                       </div>
-                      <select
+                      <SelectMenu
+                        ariaLabel={t("transcriptModel")}
+                        align="end"
+                        containerClassName="w-full sm:w-auto"
+                        triggerClassName="w-full sm:w-auto min-w-[220px]"
+                        menuClassName="w-full sm:w-72"
                         value={cfg.stt.backend}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           updateConfig({
                             ...cfg,
-                            stt: { ...cfg.stt, backend: e.target.value as SttBackendKind },
+                            stt: { ...cfg.stt, backend: v as SttBackendKind },
                           })
                         }
-                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0] focus:outline-none"
-                      >
-                        {isAndroid ? (
-                          <option value="android_native_speech">
-                            Native Android Speech (0 MB · Built-in)
-                          </option>
-                        ) : (
-                          <>
-                            <option value="local_qwen3_asr">Local · Qwen3-ASR</option>
-                            <option value="local_whisper">Local · Whisper</option>
-                          </>
-                        )}
-                        <option value="open_ai">OpenAI</option>
-                        <option value="groq">Groq</option>
-                        <option value="gemini">Google Gemini</option>
-                        <option value="custom_open_ai_compat">Custom Endpoint</option>
-                      </select>
+                        options={[
+                          ...(isAndroid
+                            ? [
+                                {
+                                  value: "android_native_speech",
+                                  label: "Native Android Speech (0 MB · Built-in)",
+                                },
+                              ]
+                            : [
+                                { value: "local_qwen3_asr", label: "Local · Qwen3-ASR" },
+                                { value: "local_whisper", label: "Local · Whisper" },
+                              ]),
+                          { value: "open_ai", label: "OpenAI" },
+                          { value: "groq", label: "Groq" },
+                          { value: "gemini", label: "Google Gemini" },
+                          { value: "custom_open_ai_compat", label: "Custom Endpoint" },
+                        ]}
+                      />
                     </div>
 
                     {!isAndroid &&
@@ -2581,19 +2644,24 @@ export default function App() {
                             Manage downloads in Local Models
                           </div>
                         </div>
-                        <select
+                        <SelectMenu
+                          ariaLabel={t("localModel")}
+                          align="end"
+                          containerClassName="w-full sm:w-auto"
+                          triggerClassName="w-full sm:w-auto min-w-[180px]"
+                          menuClassName="w-full sm:w-56"
                           value={cfg.stt.local_model_id}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             updateConfig({
                               ...cfg,
-                              stt: { ...cfg.stt, local_model_id: e.target.value },
+                              stt: { ...cfg.stt, local_model_id: v },
                             })
                           }
-                          className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
-                        >
-                          <option value="qwen3-asr-0.6b">qwen3-asr-0.6b</option>
-                          <option value="qwen3-asr-1.7b">qwen3-asr-1.7b</option>
-                        </select>
+                          options={[
+                            { value: "qwen3-asr-0.6b", label: "qwen3-asr-0.6b" },
+                            { value: "qwen3-asr-1.7b", label: "qwen3-asr-1.7b" },
+                          ]}
+                        />
                       </div>
                     )}
 
@@ -2794,54 +2862,67 @@ export default function App() {
                           Batched multi-line translation with local LRU cache
                         </div>
                       </div>
-                      <select
+                      <SelectMenu
+                        ariaLabel={t("translationEngine")}
+                        align="end"
+                        containerClassName="w-full sm:w-auto"
+                        triggerClassName="w-full sm:w-auto min-w-[240px]"
+                        menuClassName="w-full sm:w-80"
                         value={cfg.translate.backend}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           updateConfig({
                             ...cfg,
                             translate: {
                               ...cfg.translate,
-                              backend: e.target.value as TranslateBackendKind,
+                              backend: v as TranslateBackendKind,
                             },
                           })
                         }
-                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
-                      >
-                        {isAndroid && (
-                          <option value="android_ml_kit">
-                            Offline Android ML Kit (59 Languages · Free)
-                          </option>
-                        )}
-                        <option value="local_llama_server">Local · llama-server (HY-MT1.5 / Qwen3)</option>
-                        <option value="deep_seek">DeepSeek (Fast & Low Cost)</option>
-                        <option value="custom_open_ai_compat">Custom (Ollama / LM Studio)</option>
-                        <option value="open_ai">OpenAI</option>
-                        <option value="gemini">Google Gemini</option>
-                        <option value="deep_l">DeepL</option>
-                      </select>
+                        options={[
+                          ...(isAndroid
+                            ? [
+                                {
+                                  value: "android_ml_kit",
+                                  label: "Offline Android ML Kit (59 Languages · Free)",
+                                },
+                              ]
+                            : []),
+                          { value: "local_llama_server", label: "Local · llama-server (HY-MT1.5 / Qwen3)" },
+                          { value: "deep_seek", label: "DeepSeek (Fast & Low Cost)" },
+                          { value: "custom_open_ai_compat", label: "Custom (Ollama / LM Studio)" },
+                          { value: "open_ai", label: "OpenAI" },
+                          { value: "gemini", label: "Google Gemini" },
+                          { value: "deep_l", label: "DeepL" },
+                        ]}
+                      />
                     </div>
 
                     {cfg.translate.backend === "local_llama_server" && (
                       <div className="py-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="text-xs text-[#8B8B90]">Local GGUF Model</label>
-                          <select
+                          <SelectMenu
+                            ariaLabel="Local GGUF Model"
+                            align="start"
+                            containerClassName="mt-1.5 w-full"
+                            triggerClassName="w-full"
+                            menuClassName="w-full"
                             value={cfg.translate.local_model_id}
-                            onChange={(e) =>
+                            onChange={(v) =>
                               updateConfig({
                                 ...cfg,
-                                translate: { ...cfg.translate, local_model_id: e.target.value },
+                                translate: { ...cfg.translate, local_model_id: v },
                               })
                             }
-                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
-                          >
-                            <option value="qwen3-0.6b-q4_k_m">Qwen3 0.6B (Lightest · 380 MB)</option>
-                            <option value="gemma-3-1b-q4_k_m">Gemma 3 1B (Fast · 806 MB)</option>
-                            <option value="hy-mt1.5-1.8b-q4_k_m">HY-MT1.5 1.8B (Dedicated · 1.1 GB)</option>
-                            <option value="hy-mt1.5-1.8b-q8_0">HY-MT1.5 1.8B Q8_0 (High Precision · 1.95 GB)</option>
-                            <option value="qwen3-1.7b-q4_k_m">Qwen3 1.7B (General · 1.2 GB)</option>
-                            <option value="qwen3-4b-q4_k_m">Qwen3 4B (Max Nuance · 2.6 GB)</option>
-                          </select>
+                            options={[
+                              { value: "qwen3-0.6b-q4_k_m", label: "Qwen3 0.6B (Lightest · 380 MB)" },
+                              { value: "gemma-3-1b-q4_k_m", label: "Gemma 3 1B (Fast · 806 MB)" },
+                              { value: "hy-mt1.5-1.8b-q4_k_m", label: "HY-MT1.5 1.8B (Dedicated · 1.1 GB)" },
+                              { value: "hy-mt1.5-1.8b-q8_0", label: "HY-MT1.5 1.8B Q8_0 (High Precision · 1.95 GB)" },
+                              { value: "qwen3-1.7b-q4_k_m", label: "Qwen3 1.7B (General · 1.2 GB)" },
+                              { value: "qwen3-4b-q4_k_m", label: "Qwen3 4B (Max Nuance · 2.6 GB)" },
+                            ]}
+                          />
                         </div>
                         <div>
                           <label className="text-xs text-[#8B8B90]">Local Server URL</label>
@@ -3129,25 +3210,40 @@ export default function App() {
                             : "Built-in Windows OCR (~30ms), local PaddleOCR v5, or Vision LLM"}
                         </div>
                       </div>
-                      <select
+                      <SelectMenu
+                        ariaLabel={t("visionEngine")}
+                        align="end"
+                        containerClassName="w-full sm:w-auto"
+                        triggerClassName="w-full sm:w-auto min-w-[240px]"
+                        menuClassName="w-full sm:w-80"
                         value={cfg.vision.backend}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           updateConfig({
                             ...cfg,
-                            vision: { ...cfg.vision, backend: e.target.value as VisionBackendKind },
+                            vision: { ...cfg.vision, backend: v as VisionBackendKind },
                           })
                         }
-                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
-                      >
-                        <option value="native_ocr">
-                          {isAndroid
-                            ? "Native Android OCR (ML Kit · 0 MB)"
-                            : "Native Windows OCR (~30ms, 0 MB)"}
-                        </option>
-                        <option value="local_paddle_ocr">Local PaddleOCR v5 (ONNX · All Languages)</option>
-                        <option value="vision_llm_open_ai_compat">Vision LLM (Local / Custom)</option>
-                        <option value="vision_llm_gemini">Google Gemini Vision</option>
-                      </select>
+                        options={[
+                          {
+                            value: "native_ocr",
+                            label: isAndroid
+                              ? "Native Android OCR (ML Kit · 0 MB)"
+                              : "Native Windows OCR (~30ms, 0 MB)",
+                          },
+                          {
+                            value: "local_paddle_ocr",
+                            label: "Local PaddleOCR v5 (ONNX · All Languages)",
+                          },
+                          {
+                            value: "vision_llm_open_ai_compat",
+                            label: "Vision LLM (Local / Custom)",
+                          },
+                          {
+                            value: "vision_llm_gemini",
+                            label: "Google Gemini Vision",
+                          },
+                        ]}
+                      />
                     </div>
 
                     <div className={`py-6 grid gap-4 ${isAndroid ? "grid-cols-1" : "grid-cols-2"}`}>
@@ -3168,26 +3264,29 @@ export default function App() {
                       {!isAndroid && (
                         <div>
                           <label className="text-xs text-[#8B8B90]">Windows OCR Language</label>
-                          <select
+                          <SelectMenu
+                            ariaLabel="Windows OCR Language"
+                            searchable
+                            searchPlaceholder="Search OCR languages…"
+                            align="start"
+                            containerClassName="mt-1.5 w-full"
+                            triggerClassName="w-full"
+                            menuClassName="w-full"
                             value={cfg.vision.ocr_language ?? "auto"}
-                            onChange={(e) =>
+                            onChange={(v) =>
                               updateConfig({
                                 ...cfg,
                                 vision: {
                                   ...cfg.vision,
-                                  ocr_language: e.target.value === "auto" ? null : e.target.value,
+                                  ocr_language: v === "auto" ? null : v,
                                 },
                               })
                             }
-                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs"
-                          >
-                            <option value="auto">System Default</option>
-                            {ocrLangs.map((t) => (
-                              <option key={t} value={t}>
-                                {t}
-                              </option>
-                            ))}
-                          </select>
+                            options={[
+                              { value: "auto", label: "System Default" },
+                              ...ocrLangs.map((lang) => ({ value: lang, label: lang })),
+                            ]}
+                          />
                         </div>
                       )}
                     </div>
@@ -3766,23 +3865,28 @@ export default function App() {
                           In-place screen boxes, bottom subtitle bar, or both
                         </div>
                       </div>
-                      <select
+                      <SelectMenu
+                        ariaLabel={t("displayMode")}
+                        align="end"
+                        containerClassName="w-full sm:w-auto"
+                        triggerClassName="w-full sm:w-auto min-w-[180px]"
+                        menuClassName="w-full sm:w-56"
                         value={cfg.overlay.mode}
-                        onChange={(e) =>
+                        onChange={(v) =>
                           updateConfig({
                             ...cfg,
                             overlay: {
                               ...cfg.overlay,
-                              mode: e.target.value as AppConfig["overlay"]["mode"],
+                              mode: v as AppConfig["overlay"]["mode"],
                             },
                           })
                         }
-                        className="w-full sm:w-auto max-w-full min-w-0 truncate bg-[#141417] rounded-lg px-3 py-2 text-xs text-[#F4F3F0]"
-                      >
-                        <option value="both">Boxes + Subtitles</option>
-                        <option value="in_place_boxes">In-Place Boxes</option>
-                        <option value="subtitle_bar">Subtitle Bar</option>
-                      </select>
+                        options={[
+                          { value: "both", label: "Boxes + Subtitles" },
+                          { value: "in_place_boxes", label: "In-Place Boxes" },
+                          { value: "subtitle_bar", label: "Subtitle Bar" },
+                        ]}
+                      />
                     </div>
 
                     <div className="py-6 flex items-center justify-between gap-6">

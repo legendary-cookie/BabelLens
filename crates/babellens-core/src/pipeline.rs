@@ -66,7 +66,34 @@ impl Pipeline {
     }
 
     pub async fn clear_history(&self) {
-        self.history.write().await.clear();
+        self.clear_history_scope(None).await;
+    }
+
+    pub async fn clear_history_scope(&self, scope: Option<&str>) {
+        let mut h = self.history.write().await;
+        match scope {
+            None | Some("all") => h.clear(),
+            Some("listen") => h.retain(|item| {
+                !matches!(
+                    item,
+                    FeedItem::Speech {
+                        speaker: SpeakerRole::Unknown,
+                        ..
+                    }
+                )
+            }),
+            Some("conversation") => h.retain(|item| {
+                !matches!(
+                    item,
+                    FeedItem::Speech {
+                        speaker: SpeakerRole::Person1 | SpeakerRole::Person2,
+                        ..
+                    }
+                )
+            }),
+            Some("vision") => h.retain(|item| !matches!(item, FeedItem::Vision { .. })),
+            Some(_) => h.clear(),
+        }
     }
 
     pub fn emit(&self, event: PipelineEvent) {
@@ -1136,5 +1163,37 @@ mod tests {
             }
             other => panic!("expected Speech item, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn clear_history_scope_separates_listen_and_conversation() {
+        let mut cfg = AppConfig::default();
+        cfg.translate.enabled = false;
+        let pipeline = Pipeline::new(cfg.clone());
+
+        pipeline
+            .process_external_transcript("Listen line", false, "test", None, None)
+            .await
+            .unwrap();
+        pipeline
+            .process_conversation_text(SpeakerRole::Person1, "Chat line", None)
+            .await
+            .unwrap();
+
+        assert_eq!(pipeline.history().await.len(), 2);
+
+        pipeline.clear_history_scope(Some("conversation")).await;
+        let remaining = pipeline.history().await;
+        assert_eq!(remaining.len(), 1);
+        assert!(matches!(
+            &remaining[0],
+            FeedItem::Speech {
+                speaker: SpeakerRole::Unknown,
+                ..
+            }
+        ));
+
+        pipeline.clear_history_scope(Some("listen")).await;
+        assert!(pipeline.history().await.is_empty());
     }
 }

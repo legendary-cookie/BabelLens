@@ -2,8 +2,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+#[cfg(windows)]
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
