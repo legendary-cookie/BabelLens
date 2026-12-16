@@ -92,6 +92,49 @@ pub fn detect_hardware_specs(models_dir: &Path) -> HardwareSpecs {
     }
 }
 
+/// RAM budget (MB) each tier's models need while running.
+const HIGH_BUDGET_MB: u64 = 4_800;
+const BALANCED_BUDGET_MB: u64 = 2_800;
+
+/// Choose a tier from the machine's capability, then step down at most once if the
+/// memory free right now can't hold it.
+fn pick_tier(specs: &HardwareSpecs, is_mobile: bool) -> RecommendationTier {
+    if is_mobile {
+        return RecommendationTier::Light;
+    }
+    let budget_by_total = specs.total_ram_mb.saturating_sub(specs.reserved_headroom_mb);
+    let disk_ok = |need_mb: u64| specs.free_disk_mb == 0 || specs.free_disk_mb >= need_mb;
+    let capable = if specs.gpu_vram_mb >= 7_500
+        && specs.total_ram_mb >= 28_000
+        && budget_by_total >= HIGH_BUDGET_MB
+        && specs.cpu_cores >= 8
+        && disk_ok(6_000)
+    {
+        RecommendationTier::High
+    } else if specs.total_ram_mb >= 12_000
+        && budget_by_total >= BALANCED_BUDGET_MB
+        && specs.cpu_cores >= 4
+        && disk_ok(4_000)
+    {
+        RecommendationTier::Balanced
+    } else {
+        RecommendationTier::Light
+    };
+    let need = match capable {
+        RecommendationTier::High => HIGH_BUDGET_MB,
+        RecommendationTier::Balanced => BALANCED_BUDGET_MB,
+        RecommendationTier::Light => 0,
+    };
+    if specs.ai_budget_mb >= need {
+        capable
+    } else {
+        match capable {
+            RecommendationTier::High => RecommendationTier::Balanced,
+            _ => RecommendationTier::Light,
+        }
+    }
+}
+
 /// Recommend a full front-to-back offline stack (STT + VAD + OCR + Translation)
 /// while keeping safe RAM & CPU headroom for other apps.
 pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
@@ -106,18 +149,12 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
         "qwen3-0.6b-q4_k_m".to_string(),
     ];
 
-    // Keep the recommended stack fast and unobtrusive so normal use (games, browser, calls) stays smooth.
-    // Only recommend the heavier 1.7B ASR model when a dedicated GPU (>= 8 GB VRAM) is present alongside 28 GB+ RAM.
-    let has_strong_gpu = specs.gpu_vram_mb >= 7_500;
-    let (tier, tier_label, recommended_model_ids, estimated_ram_mb, reason) = if !is_mobile
-        && has_strong_gpu
-        && specs.total_ram_mb >= 28_000
-        && specs.ai_budget_mb >= 4_800
-        && specs.cpu_cores >= 8
-        && (specs.free_disk_mb == 0 || specs.free_disk_mb >= 6_000)
-    {
-        (
-            RecommendationTier::High,
+    // The tier comes from what the machine *is* (total RAM, cores, GPU, disk). How much RAM happens
+    // to be free right now can lower it by at most one step: a busy 32 GB desktop with a 16 GB GPU
+    // used to be offered the lightest stack (E2E 2026-12-15).
+    let tier = pick_tier(&specs, is_mobile);
+    let (tier_label, recommended_model_ids, estimated_ram_mb, reason) = match tier {
+        RecommendationTier::High => (
             "Fast High-Accuracy".to_string(),
             vec![
                 "qwen3-asr-1.7b".to_string(),
@@ -127,15 +164,8 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
             ],
             3_780,
             "Dedicated GPU (8 GB+ VRAM) & 32 GB+ RAM detected: fast high-accuracy offline stack while keeping generous headroom for games and apps.".to_string(),
-        )
-    } else if !is_mobile
-        && specs.total_ram_mb >= 12_000
-        && specs.ai_budget_mb >= 2_800
-        && specs.cpu_cores >= 4
-        && (specs.free_disk_mb == 0 || specs.free_disk_mb >= 4_000)
-    {
-        (
-            RecommendationTier::Balanced,
+        ),
+        RecommendationTier::Balanced => (
             "Fast Balanced".to_string(),
             vec![
                 "qwen3-asr-0.6b".to_string(),
@@ -145,15 +175,13 @@ pub fn recommend_models(models_dir: &Path) -> HardwareRecommendation {
             ],
             2_780,
             "Fast & unobtrusive for this device: snappy Qwen3-ASR 0.6B + PaddleOCR v5 + dedicated HY-MT1.5 1.8B translator so normal multitasking stays smooth.".to_string(),
-        )
-    } else {
-        (
-            RecommendationTier::Light,
+        ),
+        RecommendationTier::Light => (
             "Lightest Offline".to_string(),
             lightest_model_ids.clone(),
             1_930,
             "Optimized for speed & headroom: lightest end-to-end offline stack (Qwen3-ASR 0.6B + PaddleOCR v5 + Qwen3 0.6B) so other apps stay fast.".to_string(),
-        )
+        ),
     };
 
     let catalog = default_model_catalog();
@@ -394,6 +422,32 @@ fn detect_gpu() -> (Option<String>, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn specs(total: u64, live_budget: u64, cores: usize, vram: u64) -> HardwareSpecs {
+        HardwareSpecs {
+            total_ram_mb: total,
+            available_ram_mb: live_budget + 2048,
+            reserved_headroom_mb: (total * 60) / 100,
+            ai_budget_mb: live_budget,
+            cpu_cores: cores,
+            free_disk_mb: 500_000,
+            gpu_name: None,
+            gpu_vram_mb: vram,
+            platform: "windows".into(),
+        }
+    }
+
+    #[test]
+    fn busy_strong_desktop_is_not_pushed_to_the_lightest_tier() {
+        // E2E 2026-12-15: 31 GB RAM, 16 cores, 16 GB GPU, ~2.5 GB free at that moment.
+        let busy = specs(31_800, 1_200, 16, 16_000);
+        assert_eq!(pick_tier(&busy, false), RecommendationTier::Balanced);
+        let idle = specs(31_800, 12_000, 16, 16_000);
+        assert_eq!(pick_tier(&idle, false), RecommendationTier::High);
+        let small = specs(8_000, 1_200, 4, 0);
+        assert_eq!(pick_tier(&small, false), RecommendationTier::Light);
+        assert_eq!(pick_tier(&idle, true), RecommendationTier::Light);
+    }
 
     #[test]
     fn hardware_recommendation_returns_valid_headroom_and_stack() {

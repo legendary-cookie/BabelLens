@@ -53,6 +53,17 @@ pub enum VisualTarget {
     Region { rect: PixelRect },
 }
 
+impl VisualTarget {
+    /// Short name shown above Lens results ("notepad.exe", "DISPLAY1", "1280×720").
+    pub fn label(&self) -> String {
+        match self {
+            VisualTarget::Window { process_name, .. } => process_name.clone(),
+            VisualTarget::Monitor { name, .. } => name.trim_start_matches("\\\\.\\").to_string(),
+            VisualTarget::Region { rect } => format!("{}×{}", rect.width, rect.height),
+        }
+    }
+}
+
 /// Metadata for an enumerated running window.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowInfo {
@@ -146,6 +157,9 @@ pub struct VisionFrameResult {
     pub provider: String,
     pub latency: LatencyMetrics,
     pub timestamp: DateTime<Utc>,
+    /// Window or display the frame was captured from, recorded at capture time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
 }
 
 /// Speaker identity for two-way conversation mode.
@@ -188,7 +202,7 @@ pub enum FeedItem {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PipelineEvent {
     FeedItem {
-        item: FeedItem,
+        item: Box<FeedItem>,
     },
     AudioLevel {
         speaker: SpeakerRole,

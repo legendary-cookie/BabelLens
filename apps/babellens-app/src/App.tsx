@@ -182,7 +182,7 @@ const PREVIEW_CONFIG: AppConfig = {
   isolation: {
     audio_target: { kind: "microphone", device_name: null },
     visual_target: null,
-    sync_audio_and_vision_target: true,
+    sync_audio_and_vision_target: false,
   },
   conversation: {
     person1_name: "Person 1",
@@ -462,7 +462,13 @@ export default function App() {
     }
     try {
       const res = await invoke<FeedItem | null>("capture_once", { overrideTarget: null });
-      if (!res) notify("info", "No readable text found in target");
+      if (!res) {
+        notify("info", "No readable text found in target");
+      } else if (res.modality === "vision") {
+        // Results only render in Lens; snipping from Listen/Conversation used to give no feedback.
+        setView("lens");
+        notify("info", `Snipped ${res.result.blocks.length} lines`);
+      }
     } catch (e) {
       notify("err", String(e));
     }
@@ -795,7 +801,12 @@ export default function App() {
           : cfg.isolation.audio_target,
       },
     });
-    notify("info", `Isolated to ${win.process_name}`);
+    notify(
+      "info",
+      cfg.isolation.sync_audio_and_vision_target
+        ? `Isolated to ${win.process_name} · audio source also set to ${win.process_name}`
+        : `Isolated to ${win.process_name}`
+    );
   };
 
   const selectMonitorTarget = async (mon: MonitorInfo) => {
@@ -1450,7 +1461,11 @@ export default function App() {
       <main className="flex-1 flex flex-col min-w-0 bg-[#0A0A0B] overflow-hidden relative">
         {notice && (
           <div
-            className={`absolute top-4 end-6 z-50 px-3.5 py-2 rounded-lg text-xs font-medium backdrop-blur-md transition ${
+            role="status"
+            aria-live="polite"
+            /* Bottom placement + pointer-events-none: a toast must never swallow clicks on the
+               header buttons (E2E 2026-12-15: it covered "Snip Once" after picking a window). */
+            className={`pointer-events-none absolute bottom-6 end-6 z-50 max-w-[min(28rem,calc(100%-3rem))] px-3.5 py-2 rounded-lg text-xs font-medium backdrop-blur-md transition ${
               notice.kind === "err"
                 ? "bg-[#2A1412]/95 text-[#FCA5A5] border border-[#5B211C]"
                 : "bg-[#18181C]/95 text-[#E4E3DF] border border-white/10"
@@ -2422,7 +2437,7 @@ export default function App() {
                           return (
                             <article key={item.id} className="py-5 first:pt-0 space-y-2 group">
                               <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
-                                <span>Screen · {item.result.blocks.length} lines</span>
+                                <span>{item.result.source_label ?? "Screen"} · {item.result.blocks.length} lines</span>
                                 <div className="flex items-center gap-3 font-mono-num">
                                   <span>
                                     {l.capture_ms}ms cap · {l.inference_ms}ms ocr · {l.translate_ms}ms tr
@@ -2506,7 +2521,7 @@ export default function App() {
                       return (
                         <article key={item.id} className="py-5 first:pt-0 space-y-2 group">
                           <div className="flex items-center justify-between text-[11px] text-[#6E6E75]">
-                            <span>Screen · {item.result.blocks.length} lines</span>
+                            <span>{item.result.source_label ?? "Screen"} · {item.result.blocks.length} lines</span>
                             <div className="flex items-center gap-3 font-mono-num">
                               <span>
                                 {l.capture_ms}ms cap · {l.inference_ms}ms ocr · {l.translate_ms}ms tr
@@ -2598,7 +2613,7 @@ export default function App() {
                         <div className="text-xs text-[#6E6E75] mt-0.5">
                           {isAndroid
                             ? "Native Android Speech (0 MB · built-in) or cloud/custom transcription endpoint"
-                            : "Local Qwen3-ASR (offline) or cloud/custom transcription endpoint"}
+                            : t("transcriptModelDesc")}
                         </div>
                       </div>
                       <SelectMenu
@@ -2641,7 +2656,7 @@ export default function App() {
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-[#F4F3F0]">{t("localModel")}</div>
                           <div className="text-xs text-[#6E6E75] mt-0.5">
-                            Manage downloads in Local Models
+                            {t("manageModelsHint")}
                           </div>
                         </div>
                         <SelectMenu
@@ -2926,16 +2941,22 @@ export default function App() {
                         </div>
                         <div>
                           <label className="text-xs text-[#8B8B90]">Local Server URL</label>
+                          {/* BabelLens starts and manages this engine itself and picks a free port,
+                              so a typed URL was silently ignored. Show it read-only instead; use
+                              "Custom OpenAI-compatible" to point at your own server. */}
                           <input
-                            value={cfg.translate.local_server_url}
-                            onChange={(e) =>
-                              updateConfig({
-                                ...cfg,
-                                translate: { ...cfg.translate, local_server_url: e.target.value },
-                              })
+                            readOnly
+                            value={
+                              localServer?.running
+                                ? localServer.base_url
+                                : cfg.translate.local_server_url
                             }
-                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num focus:outline-none"
+                            title="Managed by BabelLens. To use your own server, pick a Custom OpenAI-compatible engine."
+                            className="mt-1.5 w-full bg-[#141417] rounded-lg px-3 py-2 text-xs font-mono-num text-[#8B8B90] focus:outline-none cursor-default"
                           />
+                          <div className="mt-1 text-[11px] text-[#6E6E75]">
+                            Managed automatically. Use a Custom engine for your own server.
+                          </div>
                         </div>
                       </div>
                     )}
@@ -3290,6 +3311,34 @@ export default function App() {
                         </div>
                       )}
                     </div>
+
+                    {!isAndroid && (
+                      <div className="py-6 flex items-center justify-between gap-6">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#F4F3F0]">
+                            {t("syncAudioTarget")}
+                          </div>
+                          <div className="text-xs text-[#6E6E75] mt-0.5">
+                            {t("syncAudioTargetDesc")}
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          aria-label={t("syncAudioTarget")}
+                          checked={cfg.isolation.sync_audio_and_vision_target}
+                          onChange={(e) =>
+                            updateConfig({
+                              ...cfg,
+                              isolation: {
+                                ...cfg.isolation,
+                                sync_audio_and_vision_target: e.target.checked,
+                              },
+                            })
+                          }
+                          className="accent-[#D95D39] shrink-0"
+                        />
+                      </div>
+                    )}
 
                     {cfg.vision.backend === "vision_llm_open_ai_compat" && (
                       <div className="py-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
