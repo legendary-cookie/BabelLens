@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.6 (unreleased)
+## v0.10.6 (2026-12-16)
 
 Fixes for problems found in an end-to-end test of the v0.10.5 Full Offline bundle on Windows 11.
 
@@ -18,6 +18,8 @@ Fixes for problems found in an end-to-end test of the v0.10.5 Full Offline bundl
 - **Picking a window in Lens changed the audio source.** Listen and Conversation silently switched
   to that app's audio. This is now off by default and has a visible toggle in
   Preferences → Vision ("Lock audio to the Lens window"); when on, the toast says so.
+  Existing settings files had the old default saved, so a one-time migration turns it off on
+  first start of v0.10.6; turning it back on afterwards is kept.
 - **OCR noise.** Window-chrome fragments such as `X`, `□`, `+3` or `|` are dropped before they
   are shown or translated. Single CJK characters are kept.
 - **Model recommendation too conservative.** The tier was chosen from the RAM free at that moment,

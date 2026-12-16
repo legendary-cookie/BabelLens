@@ -2,6 +2,19 @@
 
 Cross-platform **Rust + Tauri v2** transcription, translation, and screen-vision app for **Windows (`.exe`)** and **Android (`.apk`)**.
 
+## Download
+
+Get the latest build from the [Releases page](https://github.com/legendary-cookie/BabelLens/releases/latest). Each release has:
+
+| File | For |
+|---|---|
+| `BabelLens-vX.Y.Z-windows-x64-FullOffline.zip` | Windows 10/11. Unzip and run `BabelLens.exe`: speech-to-text, OCR and the translation engine are included and work offline (about 1.4 GB). |
+| `BabelLens-vX.Y.Z-windows-x64.exe` | Windows 10/11, app only. Downloads the offline engine on first use, or use cloud/custom endpoints. |
+| `BabelLens-vX.Y.Z-android-arm64.apk` | Android (arm64). Uses on-device ML Kit. |
+| `SHA256SUMS-vX.Y.Z.txt` | Checksums for the files above. |
+
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Key Capabilities
 - **Fully Local, Cloud, or Custom Endpoints** (configured independently for STT, Translation, and Vision):
   - **Speech-to-Text (STT):** Local **Qwen3-ASR (`0.6B` / `1.7B`)** & Whisper via `sherpa-onnx` (`--features local-sherpa`), OpenAI, Groq, Gemini, or any **Custom OpenAI-compatible** `/v1/audio/transcriptions` endpoint.
