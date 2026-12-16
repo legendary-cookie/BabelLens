@@ -10,7 +10,7 @@ use crate::cache::TranslationCache;
 use crate::config::AppConfig;
 use crate::error::Result;
 use crate::providers::stt::{SttProvider, build_stt_provider};
-use crate::providers::translate::{TranslateProvider, build_translate_provider};
+use crate::providers::translate::{TranslateProvider, build_translate_provider, is_untranslated_echo};
 use crate::types::{
     AudioChunk, FeedItem, LatencyMetrics, OcrTextBlock, PipelineEvent, PixelRect, SpeakerRole,
     VisionFrameResult,
@@ -137,7 +137,7 @@ impl Pipeline {
         }
         h.push_back(item.clone());
         drop(h);
-        self.emit(PipelineEvent::FeedItem { item });
+        self.emit(PipelineEvent::FeedItem { item: Box::new(item) });
     }
 
     /// Translate text with LRU cache lookup using the warm cached translator.
@@ -175,13 +175,15 @@ impl Pipeline {
         let res = translator
             .translate(trimmed, Some(source_lang), target_lang)
             .await?;
-        self.cache.put(
-            trimmed,
-            source_lang,
-            target_lang,
-            translator.name(),
-            res.translated_text.clone(),
-        );
+        if !is_untranslated_echo(trimmed, &res.translated_text, target_lang) {
+            self.cache.put(
+                trimmed,
+                source_lang,
+                target_lang,
+                translator.name(),
+                res.translated_text.clone(),
+            );
+        }
         Ok((res.translated_text, res.provider, false))
     }
 
@@ -624,6 +626,34 @@ impl Pipeline {
     #[allow(clippy::too_many_arguments)]
     pub async fn process_ocr_blocks(
         &self,
+        blocks: Vec<OcrTextBlock>,
+        frame_width: u32,
+        frame_height: u32,
+        ocr_provider: &str,
+        target_rect: Option<PixelRect>,
+        capture_ms: u64,
+        ocr_ms: u64,
+        pre_translated_texts: Option<Vec<String>>,
+    ) -> Result<Option<FeedItem>> {
+        self.process_ocr_blocks_from(
+            None,
+            blocks,
+            frame_width,
+            frame_height,
+            ocr_provider,
+            target_rect,
+            capture_ms,
+            ocr_ms,
+            pre_translated_texts,
+        )
+        .await
+    }
+
+    /// Same as [`Self::process_ocr_blocks`], tagging the result with the capture target's name.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn process_ocr_blocks_from(
+        &self,
+        source_label: Option<String>,
         mut blocks: Vec<OcrTextBlock>,
         frame_width: u32,
         frame_height: u32,
@@ -633,6 +663,25 @@ impl Pipeline {
         ocr_ms: u64,
         pre_translated_texts: Option<Vec<String>>,
     ) -> Result<Option<FeedItem>> {
+        // Drop window-chrome noise (icons read as "X", "□", "+3", "|") before showing or translating.
+        // Keep pre-translated texts aligned with their blocks.
+        let pre_translated_texts = match pre_translated_texts {
+            Some(texts) if texts.len() == blocks.len() => {
+                let (kept, kept_texts): (Vec<_>, Vec<_>) = blocks
+                    .into_iter()
+                    .zip(texts)
+                    .filter(|(b, _)| is_meaningful_ocr_line(&b.text))
+                    .unzip();
+                blocks = kept;
+                Some(kept_texts)
+            }
+            // Lengths differ: filtering would shift texts onto the wrong blocks, so keep all.
+            Some(texts) => Some(texts),
+            None => {
+                blocks.retain(|b| is_meaningful_ocr_line(&b.text));
+                None
+            }
+        };
         if blocks.is_empty() {
             return Ok(None);
         }
@@ -701,13 +750,20 @@ impl Pipeline {
                             Ok(batch_results) if batch_results.len() == misses_order.len() => {
                                 translated_count = misses_order.len();
                                 for (src, res) in misses_order.iter().zip(batch_results) {
-                                    self.cache.put(
+                                    // Never cache a failed (echoed) translation, or it sticks.
+                                    if !is_untranslated_echo(
                                         src,
-                                        &cfg.source_language,
+                                        &res.translated_text,
                                         &cfg.target_language,
-                                        prov_name,
-                                        res.translated_text.clone(),
-                                    );
+                                    ) {
+                                        self.cache.put(
+                                            src,
+                                            &cfg.source_language,
+                                            &cfg.target_language,
+                                            prov_name,
+                                            res.translated_text.clone(),
+                                        );
+                                    }
                                     if let Some(indices) = misses_map.get(src) {
                                         for &i in indices {
                                             blocks[i].translated_text =
@@ -798,6 +854,7 @@ impl Pipeline {
                 translated_count,
             },
             timestamp: chrono::Utc::now(),
+            source_label,
         };
 
         let item = FeedItem::Vision {
@@ -867,6 +924,14 @@ pub fn needs_translation(text: &str) -> bool {
     text.chars().any(|c| c.is_alphabetic())
 }
 
+/// An OCR line worth showing: at least two letters/digits, or any non-ASCII letter
+/// (a single CJK character like "出" is meaningful; a lone "X" or "+3" is UI chrome).
+pub fn is_meaningful_ocr_line(text: &str) -> bool {
+    let t = text.trim();
+    t.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
+        || t.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,6 +949,16 @@ mod tests {
                 height: 0.05,
             },
             confidence: None,
+        }
+    }
+
+    #[test]
+    fn ocr_chrome_noise_is_dropped_but_real_text_kept() {
+        for noise in ["X", "□", "+3", "|", "0", "×", "  l  "] {
+            assert!(!is_meaningful_ocr_line(noise), "{noise:?} should be dropped");
+        }
+        for real in ["出", "OK", "File", "欢迎来到北京", "10:00", "Kak nena?"] {
+            assert!(is_meaningful_ocr_line(real), "{real:?} should be kept");
         }
     }
 

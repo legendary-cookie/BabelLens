@@ -92,6 +92,8 @@ export type VisionBackendKind =
 export type OverlayMode = "subtitle_bar" | "in_place_boxes" | "both";
 
 export interface AppConfig {
+  /** Schema version for one-time migrations (backend-owned; round-trip it unchanged). */
+  config_version?: number;
   ui_language: string;
   source_language: string;
   target_language: string;
@@ -188,6 +190,8 @@ export interface VisionFrameResult {
   provider: string;
   latency: LatencyMetrics;
   timestamp: string;
+  /** Window or display the frame was captured from (set by the backend at capture time). */
+  source_label?: string | null;
 }
 
 export type FeedItem =

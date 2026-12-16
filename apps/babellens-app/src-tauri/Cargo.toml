@@ -1,6 +1,6 @@
 [package]
 name = "babellens-app"
-version = "0.10.5"
+version = "0.10.6"
 edition = "2024"
 description = "Cross-platform local & cloud transcription, translation, and screen vision app"
 
@@ -26,6 +26,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 babellens-capture-win = { path = "../../../crates/babellens-capture-win" }

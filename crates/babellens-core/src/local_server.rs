@@ -278,6 +278,12 @@ impl LocalLlamaServer {
                 }
             })?;
 
+        #[cfg(windows)]
+        if let Some(handle) = child.raw_handle() {
+            // Tie the engine's lifetime to ours: if BabelLens exits or crashes, Windows kills it.
+            win_job::assign_to_kill_on_close_job(handle);
+        }
+
         self.child = Some(child);
         self.model_path = Some(gguf_path.to_path_buf());
 
@@ -441,6 +447,58 @@ mod tests {
             let resp = client.get(url).send().await.unwrap();
             assert!(resp.status().is_success());
             srv.stop().await;
+        }
+    }
+}
+
+/// Windows Job Object that kills every assigned child when BabelLens exits or crashes.
+/// The job handle is intentionally never closed: the OS closes it with our process,
+/// and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` then terminates the engine.
+#[cfg(windows)]
+mod win_job {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    /// Stored as `usize` because raw handles are not `Send`/`Sync`.
+    static JOB: OnceLock<Option<usize>> = OnceLock::new();
+
+    fn job() -> Option<HANDLE> {
+        let raw = JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                tracing::warn!("CreateJobObjectW failed; engine may outlive a crash");
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                tracing::warn!("SetInformationJobObject failed; engine may outlive a crash");
+                CloseHandle(job);
+                return None;
+            }
+            Some(job as usize)
+        });
+        raw.map(|h| h as HANDLE)
+    }
+
+    pub fn assign_to_kill_on_close_job(process: std::os::windows::io::RawHandle) {
+        if let Some(job) = job() {
+            // SAFETY: `process` is a live handle owned by tokio's `Child`; `job` lives forever.
+            let ok = unsafe { AssignProcessToJobObject(job, process as HANDLE) };
+            if ok == 0 {
+                tracing::warn!("AssignProcessToJobObject failed; engine may outlive a crash");
+            }
         }
     }
 }

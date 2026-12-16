@@ -278,6 +278,7 @@ fn parse_vlm_output(
             provider: provider.to_string(),
             latency: Default::default(),
             timestamp: Utc::now(),
+            source_label: None,
         };
     }
 
@@ -312,6 +313,7 @@ fn parse_vlm_output(
         provider: provider.to_string(),
         latency: Default::default(),
         timestamp: Utc::now(),
+        source_label: None,
     }
 }
 

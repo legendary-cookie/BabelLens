@@ -26,7 +26,15 @@ pub struct AppConfig {
     pub tts: TtsConfig,
     pub hotkeys: HotkeyConfig,
     pub models_dir: Option<PathBuf>,
+    /// Schema version for one-time migrations. A file without it reads as 0.
+    #[serde(default)]
+    pub config_version: u32,
 }
+
+/// Bump when a saved setting must be changed once for existing installs.
+/// 1 (v0.10.6): `sync_audio_and_vision_target` was on by default and silently moved the
+/// audio source whenever a Lens window was picked; existing configs get it turned off.
+pub const CONFIG_VERSION: u32 = 1;
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -44,6 +52,7 @@ impl Default for AppConfig {
             tts: TtsConfig::default(),
             hotkeys: HotkeyConfig::default(),
             models_dir: None,
+            config_version: CONFIG_VERSION,
         }
     }
 }
@@ -256,7 +265,7 @@ impl Default for IsolationConfig {
         Self {
             audio_target: AudioSourceTarget::SystemLoopback,
             visual_target: None,
-            sync_audio_and_vision_target: true,
+            sync_audio_and_vision_target: false,
         }
     }
 }
@@ -478,8 +487,17 @@ impl AppConfig {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path)?;
-        let cfg: Self = serde_json::from_str(&raw)?;
+        let mut cfg: Self = serde_json::from_str(&raw)?;
+        cfg.migrate();
         Ok(cfg)
+    }
+
+    /// Apply one-time changes to configs saved by older versions.
+    pub fn migrate(&mut self) {
+        if self.config_version < 1 {
+            self.isolation.sync_audio_and_vision_target = false;
+        }
+        self.config_version = self.config_version.max(CONFIG_VERSION);
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<()> {
@@ -492,5 +510,34 @@ impl AppConfig {
         std::fs::write(&tmp, json)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_gets_audio_sync_turned_off_once() {
+        let old = r#"{"isolation": {"sync_audio_and_vision_target": true}}"#;
+        let mut cfg: AppConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(cfg.config_version, 0);
+        cfg.migrate();
+        assert!(!cfg.isolation.sync_audio_and_vision_target);
+        assert_eq!(cfg.config_version, CONFIG_VERSION);
+
+        // A user who turns it back on keeps it after the next load.
+        cfg.isolation.sync_audio_and_vision_target = true;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let mut again: AppConfig = serde_json::from_str(&saved).unwrap();
+        again.migrate();
+        assert!(again.isolation.sync_audio_and_vision_target);
+    }
+
+    #[test]
+    fn new_config_is_current_and_sync_off() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.config_version, CONFIG_VERSION);
+        assert!(!cfg.isolation.sync_audio_and_vision_target);
     }
 }

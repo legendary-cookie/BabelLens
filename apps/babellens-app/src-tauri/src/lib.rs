@@ -793,7 +793,8 @@ async fn run_single_vision_pass(
                 let ocr_ms = t_ocr.elapsed().as_millis() as u64;
 
                 pipeline
-                    .process_ocr_blocks(
+                    .process_ocr_blocks_from(
+                        Some(target.label()),
                         blocks,
                         w,
                         h,
@@ -825,7 +826,8 @@ async fn run_single_vision_pass(
                 let ocr_ms = t_ocr.elapsed().as_millis() as u64;
 
                 pipeline
-                    .process_ocr_blocks(
+                    .process_ocr_blocks_from(
+                        Some(target.label()),
                         blocks,
                         w,
                         h,
@@ -1388,6 +1390,15 @@ pub fn run() {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = tauri::Builder::default()
+        // Must be registered first: a second launch hands off to the running copy and exits,
+        // instead of starting a second app + second llama-server and racing on config.json.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
         .manage(state)
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 

@@ -335,7 +335,7 @@ fn all_pipeline_events_and_config_roundtrip_json_cleanly() {
         timestamp: Utc::now(),
     };
     let events = vec![
-        babellens_core::PipelineEvent::FeedItem { item: speech },
+        babellens_core::PipelineEvent::FeedItem { item: Box::new(speech) },
         babellens_core::PipelineEvent::AudioLevel {
             speaker: babellens_core::SpeakerRole::Person2,
             rms: 0.12,
@@ -453,5 +453,141 @@ async fn auto_conversation_detects_person1_and_person2_from_language() {
             assert_eq!(translation.as_deref(), Some("Hello, how are you?"));
         }
         other => panic!("unexpected item: {other:?}"),
+    }
+}
+
+/// Regression (E2E 2026-12-15): Qwen3-0.6B returned the batch JSON array untouched, so Lens
+/// showed untranslated text. Echoed lines must be retried one at a time.
+#[tokio::test]
+async fn batch_translate_retries_lines_the_model_echoed_back() {
+    use wiremock::matchers::body_string_contains;
+
+    let server = MockServer::start().await;
+    let lines = vec![
+        "欢迎来到北京".to_string(),
+        "Bienvenue a Paris. La gare est a droite.".to_string(),
+        "Привет, как дела?".to_string(),
+    ];
+
+    // Batch request: the model echoes the input array unchanged.
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("JSON array"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{ "message": { "content": serde_json::to_string(&lines).unwrap() } }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Single-line requests: the model translates correctly.
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{ "message": { "content": "<think></think>TRANSLATED" } }]
+        })))
+        .expect(3)
+        .mount(&server)
+        .await;
+
+    let tr = OpenAiCompatTranslator::new(
+        "local",
+        CustomEndpointConfig {
+            base_url: format!("{}/v1", server.uri()),
+            model: "qwen3-0.6b-q4_k_m".into(),
+            ..Default::default()
+        },
+        "Translate.".into(),
+    )
+    .unwrap();
+
+    let out = tr.translate_batch(&lines, None, "en").await.unwrap();
+    let texts: Vec<&str> = out.iter().map(|r| r.translated_text.as_str()).collect();
+    assert_eq!(texts, ["TRANSLATED", "TRANSLATED", "TRANSLATED"]);
+    for (r, src) in out.iter().zip(&lines) {
+        assert_eq!(&r.source_text, src, "results must stay in input order");
+    }
+}
+
+/// Lines a model legitimately leaves unchanged (UI words already in the target language)
+/// must not trigger extra requests when the rest of the batch was translated.
+#[tokio::test]
+async fn batch_translate_keeps_legitimate_unchanged_lines() {
+    let server = MockServer::start().await;
+    let lines = vec![
+        "File".to_string(),
+        "欢迎来到北京".to_string(),
+        "Bonjour tout le monde".to_string(),
+    ];
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{ "message": { "content": "[\"File\", \"Welcome to Beijing\", \"Hello everyone\"]" } }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tr = OpenAiCompatTranslator::new(
+        "local",
+        CustomEndpointConfig {
+            base_url: format!("{}/v1", server.uri()),
+            model: "qwen3-0.6b-q4_k_m".into(),
+            ..Default::default()
+        },
+        "Translate.".into(),
+    )
+    .unwrap();
+
+    let out = tr.translate_batch(&lines, None, "en").await.unwrap();
+    let texts: Vec<&str> = out.iter().map(|r| r.translated_text.as_str()).collect();
+    assert_eq!(texts, ["File", "Welcome to Beijing", "Hello everyone"]);
+}
+
+/// Live check against a running llama-server with the bundled Qwen3-0.6B model, using the
+/// 23 lines OCR read from Notepad in the 2026-12-15 E2E test. Run manually:
+/// `BABELLENS_LIVE_URL=http://127.0.0.1:18421/v1 cargo test -p babellens-core --test providers_test live_ -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs a running local llama-server"]
+async fn live_batch_translate_of_e2e_ocr_lines_is_not_echoed() {
+    let Ok(url) = std::env::var("BABELLENS_LIVE_URL") else {
+        eprintln!("BABELLENS_LIVE_URL not set; skipping");
+        return;
+    };
+    let lines: Vec<String> = [
+        "Dispatcharr-", "Las", "infinidysk-ac curl -f:", "#Autc", "lwillw", "Kamer",
+        "wg-SG-99.cc", "ocr-target.tx", "ocr-te", "File", "Edit", "View", "H1v",
+        "欢迎来到北京。地铁站在左边", "Bienvenue a Paris. La gare est a droite.", "ПриBeT,",
+        "Kak nena?", "営業時間10:00-20:00", "Plain text", "Ln 1, Col 1", "93 characters",
+        "Windows (CRLF)", "UTF-8",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let tr = OpenAiCompatTranslator::new(
+        "local",
+        CustomEndpointConfig {
+            base_url: url,
+            model: "qwen3-0.6b-q4_k_m".into(),
+            timeout_secs: 120,
+            ..Default::default()
+        },
+        "You are a precise real-time translator. Translate the user's text into the requested target language naturally and concisely. Output ONLY the translation with no commentary or quotes.".into(),
+    )
+    .unwrap();
+    for probe in ["Plain text", "欢迎来到北京。地铁站在左边"] {
+        let t = std::time::Instant::now();
+        let r = tr.translate(probe, None, "en").await.unwrap();
+        eprintln!("single {probe:?} took {:?} -> {:?}", t.elapsed(), r.translated_text);
+    }
+    let t = std::time::Instant::now();
+    let out = tr.translate_batch(&lines, None, "en").await.unwrap();
+    eprintln!("batch of {} lines took {:?}", lines.len(), t.elapsed());
+    for (src, r) in lines.iter().zip(&out) {
+        eprintln!("{src:?} -> {:?}", r.translated_text);
+    }
+    for key in ["欢迎来到北京。地铁站在左边", "Bienvenue a Paris. La gare est a droite.", "営業時間10:00-20:00"] {
+        let i = lines.iter().position(|l| l == key).unwrap();
+        assert_ne!(out[i].translated_text.trim(), key, "still echoed: {key}");
     }
 }
